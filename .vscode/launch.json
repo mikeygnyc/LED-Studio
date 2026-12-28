@@ -1,0 +1,22 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "LED Studio: Python Server",
+      "type": "debugpy",
+      "request": "launch",
+      "preLaunchTask": "Prepare LED Studio Python",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "windows": {
+        "python": "${workspaceFolder}/.venv/Scripts/python.exe"
+      },
+      "program": "${workspaceFolder}/led-studio/server.py",
+      "cwd": "${workspaceFolder}",
+      "args": ["--port", "18080", "--secure-port", "18443"],
+      "env": {
+        "LED_STUDIO_FIND_IN":"10.1.4.0/24"
+      },
+      "console": "integratedTerminal"
+    }
+  ]
+}

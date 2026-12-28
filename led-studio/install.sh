@@ -9,6 +9,19 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
+install_python() {
+  if ! "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    echo "LED Studio needs Python 3.11 or newer. Install a supported version and run this installer again." >&2
+    exit 1
+  fi
+  if ! "$PY" -m venv "${DIR}/.venv"; then
+    echo "Could not create the Python environment. On Debian or Ubuntu, install python3-venv and run this installer again." >&2
+    exit 1
+  fi
+  PY="${DIR}/.venv/bin/python"
+  "$PY" -m pip install -r "${DIR}/requirements.txt"
+}
+
 # Show the two addresses after startup. Use $1 as the Python executable.
 addresses() {
   local py="$1" port studio_port ip
@@ -41,12 +54,11 @@ if [ "$(uname -s)" = "Darwin" ]; then
   esac
 
   PY="$(command -v python3 || true)"
-  if [ -z "${PY}" ] || ! "${PY}" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)' >/dev/null 2>&1; then
-    echo "Python 3 is needed and was not found. Install it from https://www.python.org/downloads/"
-    echo "(or run:  xcode-select --install ), then run this again."
+  if [ -z "${PY}" ]; then
+    echo "Install Python 3.11 or newer from https://www.python.org/downloads/ and run this installer again."
     exit 1
   fi
-  PY="$("${PY}" -c 'import sys; print(sys.executable)')"       # the real program, not a shortcut that needs PATH
+  install_python
 
   xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
   mkdir -p "${HOME}/Library/LaunchAgents" "${DIR}/logs"
@@ -108,7 +120,12 @@ fi
 
 # ---------- Linux ----------
 USER_NAME="${SUDO_USER:-$(id -un)}"        # if it was run with sudo, still run the server as you
-PY="$(command -v python3)"
+PY="$(command -v python3 || true)"
+if [ -z "${PY}" ]; then
+  echo "Install Python 3.11 or newer and run this installer again." >&2
+  exit 1
+fi
+install_python
 
 # Remove the earlier tree-remote service before installation.
 # This prevents two servers from controlling the same lights.

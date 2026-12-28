@@ -147,7 +147,7 @@ class MixedPlayback(unittest.TestCase):
         stream.clock = e.PlaybackClock(1)
         lead, target, other = self.lights
         replies = dict(mode="rt", authentication_token=base64.b64encode(bytes(8)).decode())
-        lead._http = other._http = Mock(return_value=replies)
+        lead._run = other._run = Mock(return_value=replies)
         other.send = Mock(return_value="sent")
         first, resumed = threading.Event(), threading.Event()
         requests, violations = [], []
@@ -157,9 +157,11 @@ class MixedPlayback(unittest.TestCase):
             pulse.set()
             return "sent"
 
-        def request(method, path, *args, **kwargs):
-            if path == "led/mode":
-                requests.append(method)
+        get_mode, set_mode = e.TwinklyClient.get_mode, e.TwinklyClient.set_mode
+
+        def request(operation, *args, **kwargs):
+            if operation in (get_mode, set_mode):
+                requests.append(operation)
                 if len(requests) > 1:
                     # Keep the HTTP response pending for four frames on a healthy sibling.
                     waiting.set()
@@ -189,7 +191,7 @@ class MixedPlayback(unittest.TestCase):
                 e.health()
 
         lead.send = tick
-        target._http, target.send = request, send
+        target._run, target.send = request, send
         with patch.object(e.socket, "socket"), patch.object(stream, "load", return_value=self.design()):
             try:
                 self.assertFalse(stream.play("abcdef01"))
@@ -200,7 +202,7 @@ class MixedPlayback(unittest.TestCase):
                 self.assertTrue(resumed.wait(2))
                 stream._renew(target, stream.stop_flag)
                 self.assertFalse(e.device_rate(target)["streamError"])
-                self.assertEqual(requests, ["POST", "GET", "POST", "POST", "POST"])
+                self.assertEqual(requests, [set_mode, get_mode, set_mode, set_mode, set_mode])
                 self.assertEqual(violations, [])
             finally:
                 stream.stop()

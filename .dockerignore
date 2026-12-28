@@ -7,6 +7,7 @@ dist
 led-studio/install.sh
 led-studio/tools
 **/__pycache__
+**/.venv
 **/*.pyc
 **/*.tmp
 # Exclude local installation data from the image.

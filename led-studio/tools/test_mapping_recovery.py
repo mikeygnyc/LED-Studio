@@ -1,13 +1,12 @@
 """Offline regression tests for setup, map ownership and redraw across device changes."""
-import io
 import json
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
 
 import test_publishing as fixtures
 from test_setup_safety import A, B, C, group
+from test_twinkly import mock_twinkly_http
 
 
 class MappingRecovery(unittest.TestCase):
@@ -20,7 +19,8 @@ class MappingRecovery(unittest.TestCase):
         self.scripts = Path(self.e.DATA) / "effects"
         self.scripts.mkdir()
         self.e.MY_EFFECTS = self.other.MY_EFFECTS = str(self.scripts)
-        self.e.OPENER = self.other.OPENER = Mock()
+        self.sender = mock_twinkly_http(self, self.e)
+        mock_twinkly_http(self, self.other)
         self.camera = dict(coords=[-0.25, 0, 0, 0.25, 1, 0], tall=1.7)
 
     def append(self):
@@ -154,7 +154,7 @@ class MappingRecovery(unittest.TestCase):
         setup["controllers"][0].update(gen1=True, rt_version=1)
         self.other.setup_save(setup)
         owner = self.other.CONTROLLERS[0]
-        owner._http = Mock(side_effect=[dict(number_of_led=2, fw_family="D"), {}] * 3)
+        owner._run = Mock(side_effect=[dict(number_of_led=2, fw_family="D"), {}] * 3)
         owner.call = Mock(side_effect=[{}, {}, {"coordinates": [{"x": 0}, {"x": 1}]}, {},
                                        {}, self.other.LayoutUnavailable("no map")])
         self.assertEqual(self.e.setup_describe(B)["rtVersion"], 1)
@@ -162,7 +162,7 @@ class MappingRecovery(unittest.TestCase):
         self.assertEqual(read["controllers"][0]["rt_version"], 1)
         with self.assertRaisesRegex(self.e.StudioError, "no stored map"):
             self.e.setup_read([B])
-        self.e.OPENER.open.assert_not_called()
+        self.sender.assert_not_called()
         self.server.save_setup(self.left, read)
         self.assertEqual(self.other.CONTROLLERS[0].rt_version, 1)
 
@@ -171,7 +171,7 @@ class MappingRecovery(unittest.TestCase):
         setup["controllers"][0].update(gen1=True, rt_version=1)
         self.other.setup_save(setup)
         owner = self.other.CONTROLLERS[0]
-        owner._http = Mock(side_effect=[dict(number_of_led=2), {}, dict(number_of_led=2, fw_family="G", fw_version="3.0")])
+        owner._run = Mock(side_effect=[dict(number_of_led=2), {}, dict(number_of_led=2, fw_family="G", fw_version="3.0")])
         owner.call = Mock(return_value={})
         self.assertEqual(self.e.setup_describe(B)["rtVersion"], 1)
         self.assertEqual(self.e.setup_describe(B)["rtVersion"], 3)
@@ -197,17 +197,17 @@ class MappingRecovery(unittest.TestCase):
         self.other.setup_save(setup)
         calls = []
 
-        def respond(req, timeout):
-            path = req.selector.split("/xled/v1/")[1]
+        def respond(url, **kwargs):
+            path = url.split("/xled/v1/")[1]
             calls.append(path)
-            if path == "verify" and req.data != b"":
-                raise HTTPError(req.full_url, 401, "wrong verification", {}, None)
+            if path == "verify" and kwargs.get("data") != b"":
+                return 401
             reply = {"gestalt": dict(number_of_led=2, product_code=" TWPRO500WRLP " if calls.count("gestalt") == 1 else ""),
                      "login": {"authentication_token": "MTIzNDU2Nzg=", "challenge-response": "test"},
                      "led/layout/full": {"coordinates": [{"x": 0}, {"x": 1}]}}
-            return io.BytesIO(json.dumps(dict(code=1000, **reply.get(path, {}))).encode())
+            return dict(code=1000, **reply.get(path, {}))
 
-        self.other.OPENER = Mock(open=respond)
+        mock_twinkly_http(self, self.other, respond)
         self.assertTrue(self.e.setup_describe(B)["signedIn"])
         read = self.e.setup_read([B])
         self.assertTrue(read["controllers"][0]["emptyVerify"])
@@ -215,7 +215,7 @@ class MappingRecovery(unittest.TestCase):
         self.assertTrue(self.other.CONTROLLERS[0].empty_verify)
         self.assertEqual(calls.count("login"), 1)
         self.assertEqual(calls.count("verify"), 1)
-        self.e.OPENER.open.assert_not_called()
+        self.sender.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 # Install on a Mac
 
-Connect the Mac to the same network as the lights. Keep the Mac on during light playback. Python 3 is necessary for LED Studio. The installer shows a message if Python 3 is missing.
+Connect the Mac to the same network as the lights. Keep the Mac on during light playback. LED Studio needs Python 3.11 or newer.
 
 ## Install
 

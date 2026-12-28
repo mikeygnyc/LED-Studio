@@ -2,8 +2,11 @@
 # Run the server as a non-root user on the Python version specified below.
 FROM python:alpine
 
+COPY led-studio/requirements.txt /tmp/requirements.txt
 RUN apk upgrade --no-cache \
  && apk add --no-cache tzdata \
+ && python -m pip install --no-cache-dir --only-binary=:all: -r /tmp/requirements.txt \
+ && rm -f /tmp/requirements.txt \
  && python -m pip uninstall -y --root-user-action=ignore pip \
  && rm -rf /usr/local/lib/python3*/ensurepip /root/.cache \
  && addgroup -g 10001 led && adduser -D -H -u 10001 -G led led
@@ -17,7 +20,7 @@ RUN set -eu; \
     apk del --no-network .python-rundeps; \
     rm -rf /usr/local/lib/python3*/sqlite3 /usr/local/lib/python3*/lib-dynload/_sqlite3*.so; \
     if apk info -e sqlite-libs; then exit 1; fi; \
-    python -c "import bz2, ctypes, hashlib, http.server, json, lzma, ssl, zipfile"
+    python -c "import bz2, ctypes, hashlib, http.server, json, lzma, ssl, zipfile; from ttls.client import Twinkly"
 
 COPY led-studio/ /app/
 COPY docker/start.py /start.py

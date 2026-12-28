@@ -85,7 +85,7 @@ class UpgradeRecovery(unittest.TestCase):
         for c, uid in zip(devices, ("second", "first")):
             c.down = True
             c.token = b"stale"
-            c._http = Mock(return_value={"mac": uid})
+            c._run = Mock(return_value={"mac": uid})
         return devices
 
     def test_swapped_leases_preserve_active_and_unsigned_alternate_maps(self):
@@ -115,7 +115,7 @@ class UpgradeRecovery(unittest.TestCase):
         for c in (first, second):
             self.assertIsNone(c.token)
             self.assertTrue(c.down)
-            c._http.assert_called_once_with("GET", "gestalt")
+            c._run.assert_called_once_with(e.TwinklyClient.get_details)
 
     def test_verified_pair_can_span_two_scenes(self):
         first, second = self.exchanged(separate=True)
@@ -128,10 +128,10 @@ class UpgradeRecovery(unittest.TestCase):
     def test_refuse_one_sided_change_or_unavailable_identity(self):
         first, second = self.exchanged()
         for uid in ("other", "", "second"):
-            second._http.return_value = {"mac": uid}
+            second._run.return_value = {"mac": uid}
             self.assertFalse(self.e.recover_swapped_addresses(first))
         second.down = False
-        second._http.return_value = {"mac": "first"}
+        second._run.return_value = {"mac": "first"}
         self.assertFalse(self.e.recover_swapped_addresses(first))
         self.assertEqual([first.ip, second.ip], [A, B])
 

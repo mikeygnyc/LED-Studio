@@ -10,7 +10,29 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from contextlib import asynccontextmanager
+
+from aiohttp import ClientResponseError
+
+
+def mock_twinkly_http(test, engine, respond=None):
+    @asynccontextmanager
+    async def request(url, **kwargs):
+        answer = handler(url, **kwargs)
+        if isinstance(answer, int):
+            raise ClientResponseError(Mock(real_url=url), (), status=answer)
+
+        async def reply():
+            return answer
+
+        yield Mock(status=200, json=reply)
+
+    handler = Mock(side_effect=respond or AssertionError("Unexpected Twinkly request"))
+    session = Mock(get=request, post=request)
+    fake = patch.object(engine.TwinklyClient, "_get_session", return_value=session)
+    fake.start()
+    test.addCleanup(fake.stop)
+    return handler
 
 
 class TwinklyTest(unittest.TestCase):
@@ -36,7 +58,7 @@ class TwinklyTest(unittest.TestCase):
     def setUp(self):
         self.scene.SETUP_SIGNINS.clear()
         self.device = self.scene.setup_controller("127.0.0.2")
-        self.scene.OPENER = self
+        mock_twinkly_http(self, self.scene, self.respond)
         self.connection = Mock()
         self.scene.HTTPConnection = self.connection
         self.calls, self.log, self.private = [], [], []
@@ -44,12 +66,12 @@ class TwinklyTest(unittest.TestCase):
         self.fail = {}
         self.session = None
 
-    def open(self, req, timeout):
-        path = req.selector.split("/xled/v1/")[1]
+    def respond(self, url, headers, **kwargs):
+        path = url.split("/xled/v1/")[1]
         self.calls.append(path)
-        header = req.get_header("X-auth-token")
+        header = headers.get("X-Auth-Token")
         reply = {"code": 1000}
-        if path in ("login", "gestalt"):
+        if path in ("login", "gestalt", "fw/version"):
             self.assertIsNone(header)
         else:
             self.assertIsNotNone(self.session)
@@ -58,7 +80,7 @@ class TwinklyTest(unittest.TestCase):
             reply.update(number_of_led=1, product_code="TWPRO500WRLP")
         elif path == "login":
             self.assertFalse(self.device.ready())
-            challenge = json.loads(req.data)["challenge"]
+            challenge = json.loads(kwargs["data"])["challenge"]
             self.assertEqual(len(base64.b64decode(challenge)), 32)
             self.session = base64.b64encode(secrets.token_bytes(8)).decode()
             self.response = secrets.token_hex(20)
@@ -66,20 +88,20 @@ class TwinklyTest(unittest.TestCase):
             reply.update(authentication_token=self.session, **{"challenge-response": self.response})
         elif path == "verify":
             self.assertFalse(self.device.ready())
-            if req.data == b"":
-                self.assertEqual(req.get_header("Content-type"), "application/json")
+            if kwargs.get("data") == b"":
+                self.assertEqual(headers.get("Content-Type"), "application/json")
             else:
-                self.assertEqual(json.loads(req.data)["challenge-response"], self.response)
+                self.assertEqual(json.loads(kwargs["data"])["challenge-response"], self.response)
                 if self.fail.get("jsonVerify"):
-                    raise HTTPError(req.full_url, 401, "refused", {}, None)
+                    return 401
         elif path == "led/layout/full":
             reply["coordinates"] = [{"x": 1}]
         failure = self.fail.get(path)
         if isinstance(failure, int):
-            raise HTTPError(req.full_url, failure, "refused", {}, None)
+            return failure
         if failure:
             reply.update(failure)
-        return io.BytesIO(json.dumps(reply).encode())
+        return reply
 
     def tearDown(self):
         for value in self.private:
@@ -147,7 +169,7 @@ class TwinklyTest(unittest.TestCase):
     def test_retry_once_then_drop_rejected_session(self):
         self.fail["summary"] = 401
         with self.assertRaisesRegex(self.scene.ControllerError, "summary .*401"):
-            self.device.call("GET", "summary")
+            self.device.call(self.scene.TwinklyClient.summary)
         self.assertEqual(self.calls, ["login", "verify", "summary"] * 2)
         self.assertFalse(self.device.ready())
         self.assertEqual(self.read()["layout"]["ledCount"], 1)
@@ -252,19 +274,16 @@ class TwinklyTest(unittest.TestCase):
         for step, refusal, result in [("login", 401, 200), ("verify", 403, 401), ("login", 401, 404)]:
             with self.subTest(step=step, result=result):
                 conn.reset_mock()
-                self.fail = {step: refusal, "gestalt": {"compatibility_mode": "disabled"}}
-                fw = io.BytesIO(b'{"version":"2.9.0"}')
-                fw.status = 200
+                self.fail = {step: refusal, "gestalt": {"compatibility_mode": "disabled"}, "fw/version": {"version": "2.9.0"}}
                 answer = io.BytesIO(b"private-reply")
                 answer.status, answer.headers = result, Mock()
                 answer.headers.get_content_type.return_value = "private-type"
-                conn.getresponse.side_effect = [fw, answer]
+                conn.getresponse.return_value = answer
                 with patch.object(self.scene.secure, "twinkly_start", return_value=b"test-body"):
                     with self.assertRaisesRegex(self.scene.StudioError, "%s .*%d.*v2 .*HTTP %d" % (step, refusal, result)):
                         self.scene.setup_read([self.device.ip], test_pro=True)
-                self.assertEqual(conn.request.call_count, 2)
-                conn.request.assert_called_with("POST", "/xled/v2/security/handshake/start", b"test-body",
-                                                {"Content-Type": "application/x-protobuf"})
+                conn.request.assert_called_once_with("POST", "/xled/v2/security/handshake/start", b"test-body",
+                                                     {"Content-Type": "application/x-protobuf"})
                 self.assertFalse(self.device.ready())
                 self.assertNotIn("led/layout/full", self.calls)
                 self.assertTrue(any("firmware 2.9.0, Compatibility Mode disabled" in s for s in self.log))
@@ -277,7 +296,7 @@ class TwinklyTest(unittest.TestCase):
         with patch.object(self.scene.secure, "twinkly_start", return_value=b"test"):
             with self.assertRaisesRegex(self.scene.StudioError, "login .*401.*v2 .*did not complete"):
                 self.scene.setup_read([self.device.ip], test_pro=True)
-        self.assertEqual(conn.request.call_count, 2)
+        self.assertEqual(conn.request.call_count, 1)
         self.assertFalse(self.device.ready())
 
 

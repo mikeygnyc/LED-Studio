@@ -34,19 +34,26 @@ class OutputTiming(unittest.TestCase):
         cls.addClassCleanup(scene.POOL.shutdown)
 
     def test_twinkly_full_frame_and_partial_send(self):
-        for version, count in [(1, 200), (2, 600), (3, 600)]:
+        for version, count, chunks in [(1, 200, (200,)), (2, 601, (300, 300, 1)), (3, 600, (300, 300))]:
             with self.subTest(version=version):
                 light = self.e.Controller("String", "127.0.0.2", count, 4, rt_version=version)
                 block = bytes([10, 20, 30, 40]) * count
                 sock = Socket()
                 self.assertEqual(light.send(sock, block), "skipped")
                 self.assertFalse(sock.packets)
-                light.token = base64.b64encode(bytes(8))
+                token = b"12345678extra HTTP token bytes"
+                light.token = base64.b64encode(token)
                 self.assertEqual(light.send(sock, block), "sent")
-                self.assertEqual(len(sock.packets), 3 if version == 3 else 1)
-                header = 12 if version == 3 else 10
-                self.assertEqual(b"".join(p[header:] for p, _ in sock.packets), block)
-                failed = Socket(fail_at=1 if version == 3 else 0)
+                self.assertEqual(len(sock.packets), len(chunks))
+                prefix = bytes([len(chunks) if version == 2 else version]) + token
+                offset = 0
+                for i, ((packet, address), leds) in enumerate(zip(sock.packets, chunks)):
+                    header = prefix + (bytes([count]) if version == 1 else bytes([0, 0, i]))
+                    end = offset + leds * 4
+                    self.assertEqual(packet, header + block[offset:end])
+                    self.assertEqual(address, (light.ip, 7777))
+                    offset = end
+                failed = Socket(fail_at=1 if len(chunks) > 1 else 0)
                 self.assertEqual(light.send(failed, block), "error")
                 self.assertEqual(len(failed.packets), failed.fail_at)
 

@@ -1,0 +1,12 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Prepare LED Studio Python",
+      "type": "process",
+      "command": "${command:python.interpreterPath}",
+      "args": ["${workspaceFolder}/.vscode/prepare-debug.py"],
+      "problemMatcher": []
+    }
+  ]
+}

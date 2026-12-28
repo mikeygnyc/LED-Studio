@@ -25,6 +25,7 @@ server.py supplies SCENE before it loads this module.
 - hue_keys(address) gives the bridge keys or None. hue_keep(address, keys) saves the keys.
 - scene_mark() gives a fingerprint of all scene maps and positions.
 """
+import asyncio
 import base64
 import catalog
 import email.utils
@@ -46,15 +47,16 @@ import tempfile
 import threading
 import time
 import traceback
-import urllib.error
 import urllib.parse
-import urllib.request
 import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import aiohttp
+from ttls.client import Twinkly
 
 import govee
 import hue
@@ -86,7 +88,6 @@ except (OSError, ValueError):
 if not isinstance(CONFIG, dict):
     CONFIG = {}
 
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # Connect directly to the lights without a proxy.
 TIMEOUT = 6                 # Device response timeout in seconds.
 RETRY_TIMEOUT = 2.5         # Shorter timeout for health() requests to an offline device.
 
@@ -253,6 +254,94 @@ def default_cone_coords(n):
     return coords
 
 
+class TwinklyResponse(aiohttp.ClientResponse):
+    async def json(self, *, content_type=None, **kwargs):
+        # Some controllers omit the JSON content type.
+        return await super().json(content_type=content_type, **kwargs)
+
+
+class TwinklyClient(Twinkly):
+    """Run ttls commands with the scene's verified token and retry policy."""
+
+    def __init__(self, host, session, timeout, token):
+        super().__init__(host, session=session, timeout=timeout, api_version=1)
+        self.headers = {"X-Auth-Token": token} if token else {}
+
+    async def _get(self, endpoint, require_token=True, **kwargs):
+        return await super()._get(endpoint, require_token=False, headers=self.headers,
+                                  allow_redirects=False, **kwargs)
+
+    async def _post(self, endpoint, require_token=True, *, headers=None, **kwargs):
+        return await super()._post(endpoint, require_token=False, headers={**self.headers, **(headers or {})},
+                                   allow_redirects=False, **kwargs)
+
+    async def _handle_authorized(self, request_method, endpoint, exception, **kwargs):
+        # The scene checks controller identity before renewing a rejected token.
+        raise exception
+
+    def _valid_response(self, response, check_for=None):
+        # Studio validates replies uniformly and accepts older firmware's version-only reply.
+        return response
+
+    async def request_login(self, challenge):
+        # Passing JSON as data keeps the challenge and response out of ttls debug logs.
+        return await self._post("login", data=json.dumps({"challenge": challenge}).encode(),
+                                headers={"Content-Type": "application/json"})
+
+    async def confirm_login(self, reply, empty_verify):
+        body = {"challenge-response": reply["challenge-response"]} if "challenge-response" in reply else {}
+        return await self._post("verify", data=b"" if empty_verify else json.dumps(body).encode(),
+                                headers={"Content-Type": "application/json"})
+
+    async def set_brightness(self, percent):
+        # Include the enabled flag for v1 brightness writes, which ttls omits.
+        return await self._post("led/out/brightness", json={"mode": "enabled", "type": "A", "value": percent})
+
+    async def get_layout(self):
+        return await self._get("led/layout/full")
+
+    async def get_led_config(self):
+        return await self._get("led/config")
+
+
+async def twinkly_request(ip, timeout, token, operation, args):
+    async with aiohttp.ClientSession(response_class=TwinklyResponse) as session:
+        client = TwinklyClient(ip, session, timeout, token)
+        with client._socket:                         # ttls opens a UDP socket for every client.
+            return await operation(client, *args)
+
+
+class TwinklyFrameSender(Twinkly):
+    """Give ttls an existing output socket and a verified session snapshot."""
+
+    def __init__(self, host, sock, leds, token):
+        self.host = host
+        self._socket = sock
+        self._rt_port = 7777
+        self._details = {"number_of_led": leds}
+        self._token = token
+
+    async def interview(self, force=False):
+        # Setup already read the LED count. Playback does no HTTP work here.
+        pass
+
+    async def ensure_token(self):
+        return self._token
+
+    def send_packed(self, block, width, version):
+        channels = iter(block)
+        frame = list(zip(*[channels] * width, strict=True))
+        send = (self.send_frame, self.send_frame_2, self.send_frame_3)[version - 1]
+        # ttls 1.11.1 sends synchronously once the count and token are available.
+        # Run the coroutine inline on the playback thread without an event loop per frame.
+        with closing(send(frame)) as transmission:
+            try:
+                transmission.send(None)
+            except StopIteration:
+                return
+        raise RuntimeError("ttls UDP frame transmission unexpectedly suspended")
+
+
 class Controller:
     GEN1_HTTP_GAP = 0.15
     GEN1_STATUS_TTL = 4.0
@@ -271,32 +360,26 @@ class Controller:
         self.down = False           # The last request failed. health() sends retry probes in the background.
         self.wait = TIMEOUT
 
-    def _http(self, method, path, body=None, *, token=None):
-        data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
-        req = urllib.request.Request("http://%s/xled/v1/%s" % (self.ip, path), data=data, method=method)
-        if data is not None:
-            req.add_header("Content-Type", "application/json")
-        # Public requests, including the Setup Wizard gestalt request, use no session.
-        if token:
-            req.add_header("X-Auth-Token", token)
+    def _run(self, operation, *args, token=None, timeout=None):
         if self.gen1 and self._last_http is not None:
             gap = self.GEN1_HTTP_GAP - (time.monotonic() - self._last_http)
             if gap > 0:
                 time.sleep(gap)
         try:
-            with OPENER.open(req, timeout=self.wait) as resp:
-                reply = json.loads(resp.read().decode() or "{}")
+            reply = asyncio.run(twinkly_request(self.ip, self.wait if timeout is None else timeout,
+                                                token, operation, args))
         finally:
             # Record even the initial gestalt, before the generation is known.
             self._last_http = time.monotonic()
         if not isinstance(reply, dict):
             raise ValueError("Expected a controller reply")
-        if path == "fw/version" and "code" not in reply and parse_fw_version(reply.get("version")):
+        if operation is TwinklyClient.get_firmware_version and "code" not in reply and parse_fw_version(reply.get("version")):
             return reply
         if reply.get("code") != 1000:
             code = reply.get("code")
-            note("%s (%s) answered %s %s with code %s" % (self.name, self.ip, method, path, code if isinstance(code, int) else "unknown"))
-            raise ControllerError("%s refused %s" % (self.name, path))
+            note("%s (%s) answered %s with code %s" % (
+                self.name, self.ip, operation.__name__, code if isinstance(code, int) else "unknown"))
+            raise ControllerError("%s refused %s" % (self.name, operation.__name__))
         return reply
 
     def _confirm_identity(self, gestalt):
@@ -310,7 +393,7 @@ class Controller:
         if not hardware_key(self):
             return
         try:
-            g = self._http("GET", "gestalt")
+            g = self._run(TwinklyClient.get_details)
         except Exception as e:
             raise OSError("The saved controller could not be confirmed at this address.") from e
         self._confirm_identity(g)
@@ -332,21 +415,21 @@ class Controller:
         challenge = base64.b64encode(secrets.token_bytes(32)).decode()
         step = "login"
         try:
-            reply = self._http("POST", step, {"challenge": challenge})
+            reply = self._run(TwinklyClient.request_login, challenge)
             pending = reply.get("authentication_token")
             # A real-time frame needs at least eight decoded bytes. Never pass bad header
-            # characters to urllib, whose error message could otherwise include the value.
+            # characters to the HTTP client, whose error message could otherwise include the value.
             if not isinstance(pending, str) or len(base64.b64decode(pending, validate=True)) < 8:
                 note("%s (%s) gave no usable session at login" % (self.name, self.ip))
                 raise SignInError("The controller gave no usable session at login.")
             # The live feed and setup_save read self.token without taking the request lock.
             # Only verify may use the new session until the controller accepts it.
             step = "verify"
-            body = {"challenge-response": reply["challenge-response"]} if "challenge-response" in reply else {}
-            self._http("POST", step, b"" if empty_verify else body, token=pending)
-        except urllib.error.HTTPError as e:
-            note("%s (%s) answered POST %s with HTTP %d" % (self.name, self.ip, step, e.code))
-            raise SignInError("The controller refused sign-in at %s (HTTP %d)." % (step, e.code), e.code, step) from e
+            self._run(TwinklyClient.confirm_login, reply, empty_verify, token=pending)
+        except aiohttp.ClientResponseError as e:
+            status = e.status
+            note("%s (%s) answered POST %s with HTTP %d" % (self.name, self.ip, step, status))
+            raise SignInError("The controller refused sign-in at %s (HTTP %d)." % (step, status), status, step) from e
         except SignInError:
             raise
         except ControllerError as e:
@@ -363,7 +446,7 @@ class Controller:
         note("%s (%s) signed in with POST login and POST verify (%s)" %
              (self.name, self.ip, "empty body" if empty_verify else "JSON"), detail=True)
 
-    def call(self, method, path, body=None, fresh=False, probe=False, test_pro=False):
+    def call(self, operation, *args, fresh=False, probe=False, test_pro=False):
         """Send one controller request.
         Sign in if necessary. If the session expired, sign in one more time.
         Fail immediately if the controller did not answer its last request.
@@ -371,52 +454,55 @@ class Controller:
         """
         if self.down and not probe:
             raise ControllerError("%s is not answering" % self.name)
+        name = operation.__name__
+        writes = operation in (TwinklyClient.set_mode, TwinklyClient.set_brightness, TwinklyClient.set_current_movie)
         with self.lock:
             if self.down and not probe:                 # A concurrent request updated the connection state.
                 raise ControllerError("%s is not answering" % self.name)
             self.wait = RETRY_TIMEOUT if probe else TIMEOUT
             began = time.monotonic()
             try:
-                if method == "GET" and path == "gestalt":
-                    reply = self._http(method, path)
+                if operation is TwinklyClient.get_details:
+                    reply = self._run(operation, *args)
                     self._confirm_identity(reply)
                 else:
                     if fresh or not self.token:
                         self._login(test_pro)
-                    elif probe or method == "POST":
+                    elif probe or writes:
                         self._check_identity()
                     try:
-                        reply = self._http(method, path, body, token=self.token)
-                    except urllib.error.HTTPError as e:
-                        if e.code != 401:
+                        reply = self._run(operation, *args, token=self.token)
+                    except aiohttp.ClientResponseError as e:
+                        if e.status != 401:
                             raise
-                        note("%s (%s) answered %s %s with HTTP 401. Signing in again." % (self.name, self.ip, method, path), detail=True)
+                        note("%s (%s) answered %s with HTTP 401. Signing in again." % (self.name, self.ip, name), detail=True)
                         self._login(test_pro)
-                        reply = self._http(method, path, body, token=self.token)
+                        reply = self._run(operation, *args, token=self.token)
                 if self.down:
                     note("%s (%s) is answering again" % (self.name, self.ip))
                 self.down = False
-                if self.gen1 and method == "POST":
+                if self.gen1 and writes:
                     self._status_cache = None
-                note("%s (%s): %s %s%s took %d ms and said %s" % (self.name, self.ip, method, path, "" if body is None else " " + logbook.safe(body), (time.monotonic() - began) * 1000,
-                                                                 logbook.safe(reply, 300)), detail=True)
+                note("%s (%s): %s took %d ms and said %s" % (
+                    self.name, self.ip, name, (time.monotonic() - began) * 1000, logbook.safe(reply, 300)), detail=True)
                 return reply
             except ControllerError:
-                self.down = False                       # The controller replied with a refusal. _http logged the failure.
+                self.down = False                       # The controller replied with a refusal.
                 raise
-            except urllib.error.HTTPError as e:
+            except aiohttp.ClientResponseError as e:
+                status = e.status
                 self.down = False
-                if e.code == 401:
+                if status == 401:
                     self.token = self._token_at = self._status_cache = None
-                note("%s (%s) answered %s %s with HTTP %s" % (self.name, self.ip, method, path, e.code))
-                if e.code == 404 and path == "led/layout/full":
+                note("%s (%s) answered %s with HTTP %s" % (self.name, self.ip, name, status))
+                if status == 404 and operation is TwinklyClient.get_layout:
                     raise LayoutUnavailable("%s has no stored map (HTTP 404)" % self.name) from e
-                raise ControllerError("%s refused %s (HTTP %d)" % (self.name, path, e.code))
+                raise ControllerError("%s refused %s (HTTP %d)" % (self.name, name, status))
             except Exception as e:      # Unreachable device, timeout, or invalid reply.
                 self.token = self._token_at = self._status_cache = None
                 if not self.down:       # Log the first failure only.
-                    note("%s (%s) has stopped answering: %s %s failed after %d ms with %s: %s" % (
-                        self.name, self.ip, method, path, (time.monotonic() - began) * 1000, e.__class__.__name__, e))
+                    note("%s (%s) has stopped answering: %s failed after %d ms with %s: %s" % (
+                        self.name, self.ip, name, (time.monotonic() - began) * 1000, e.__class__.__name__, e))
                 self.down = True
                 raise ControllerError("%s is not answering" % self.name)
 
@@ -432,37 +518,34 @@ class Controller:
         if self.rt_version == 1 and self.leds > 255:
             raise ControllerError("%s has more than the 255 LEDs supported by UDP v1." % self.name)
         recent = self.gen1 and self.token and self._token_at is not None and time.monotonic() - self._token_at < 600
-        self.call("POST", "led/mode", {"mode": "rt"}, fresh=not recent)
+        self.call(TwinklyClient.set_mode, "rt", fresh=not recent)
 
     def send(self, sock, block):
-        """Send one LED frame in the packet sizes that the controller accepts."""
+        """Send one LED frame using the selected ttls UDP protocol."""
         signed_in = self.token                      # Read the token once. A concurrent sign-in can clear it.
         if not signed_in or not block:
             return "skipped"
-        token = base64.b64decode(signed_in)[:8]
+        version = self.rt_version
+        width, leds = self.bytes_per_led, self.leds
+        if version == 1 and leds > 255:
+            raise ControllerError("%s needs a complete UDP v1 frame of at most 255 LEDs." % self.name)
+        if len(block) != leds * width:
+            raise ControllerError("%s needs a complete UDP frame of %d LEDs." % (self.name, leds))
+        sender = TwinklyFrameSender(self.ip, sock, leds, signed_in)
         try:
-            if self.rt_version == 1:
-                count, remainder = divmod(len(block), self.bytes_per_led)
-                if remainder or count > 255:
-                    raise ControllerError("%s needs a complete UDP v1 frame of at most 255 LEDs." % self.name)
-                sock.sendto(b"\x01" + token + bytes([count]) + block, (self.ip, 7777))
-            elif self.rt_version == 2:
-                sock.sendto(b"\x02" + token + b"\x00" + block, (self.ip, 7777))
-            else:
-                for frag, off in enumerate(range(0, len(block), 900)):
-                    sock.sendto(b"\x03" + token + b"\x00\x00" + bytes([frag]) + block[off:off + 900], (self.ip, 7777))
+            sender.send_packed(block, width, version)
         except OSError:
             return "error"                          # Count only complete frames.
         return "sent"
 
     def mode(self):
         """Return the controller mode, such as "rt" for live playback or "movie" for a stored effect."""
-        return self.call("GET", "led/mode").get("mode")
+        return self.call(TwinklyClient.get_mode).get("mode")
 
     live_mode = mode                                # Poll during streaming. Stop the stream when the controller leaves "rt" mode.
 
     def set_mode(self, mode):
-        self.call("POST", "led/mode", {"mode": mode})
+        self.call(TwinklyClient.set_mode, mode)
 
     def end_live(self):
         """Prevent automatic fallback to an unmasked movie when we still own the live feed."""
@@ -472,7 +555,7 @@ class Controller:
                 SCENE["shutdown_off"] = map_key(CONTROLLERS)  # noqa: F821
 
     def set_brightness(self, value):
-        self.call("POST", "led/out/brightness", {"mode": "enabled", "type": "A", "value": value})
+        self.call(TwinklyClient.set_brightness, value)
 
     def status(self, lead):
         """Return the mode and stored effects. A group leader also gives the group brightness."""
@@ -500,18 +583,18 @@ class Controller:
                 and self in MAPPING.get("controllers", ()))
 
     def _read_status(self, lead):
-        info = {"mode": self.call("GET", "led/mode"), "movies": []}
+        info = {"mode": self.call(TwinklyClient.get_mode), "movies": []}
         # Some controllers do not support stored effect or brightness requests.
         # An error reply still confirms that the device is available.
         if not self.gen1:
             try:
-                info["movies"] = self.call("GET", "movies").get("movies", [])
+                info["movies"] = self.call(TwinklyClient.get_saved_movies).get("movies", [])
             except ControllerError:
                 if self.down:
                     raise
         if lead:
             try:
-                info["brightness"] = self.call("GET", "led/out/brightness")
+                info["brightness"] = self.call(TwinklyClient.get_brightness)
             except ControllerError:
                 if self.down:
                     raise
@@ -519,26 +602,26 @@ class Controller:
 
     def probe(self):
         """Send a request to an offline device. Raise an error if it does not reply."""
-        self.call("GET", "led/mode", probe=True)
+        self.call(TwinklyClient.get_mode, probe=True)
 
     def check(self):
         """Check the connection during idle periods. Mark the device offline if it gives no reply."""
         if self.gen1 and (self._flashing() or (self._last_http is not None and time.monotonic() - self._last_http < 10)):
             return
-        self.call("GET", "gestalt")
+        self.call(TwinklyClient.get_details)
 
     def stored_id(self, uid):
         if self.gen1:
             raise ControllerError("%s (Gen 1) cannot list stored effects. Choose a Studio effect." % self.name)
-        movies = self.call("GET", "movies").get("movies", [])
+        movies = self.call(TwinklyClient.get_saved_movies).get("movies", [])
         match = next((m for m in movies if m.get("unique_id") == uid), None)
         if match is None or "id" not in match:
             raise ControllerError("%s does not have that effect stored" % self.name)
         return match["id"]
 
     def play_stored(self, uid, local_id=None):
-        self.call("POST", "movies/current", {"id": self.stored_id(uid) if local_id is None else local_id})
-        self.call("POST", "led/mode", {"mode": "movie"})
+        self.call(TwinklyClient.set_current_movie, self.stored_id(uid) if local_id is None else local_id)
+        self.call(TwinklyClient.set_mode, "movie")
 
     def describe(self):
         """Query the current device information for the problem report."""
@@ -546,7 +629,7 @@ class Controller:
             return "NOT answering"
         try:
             with self.lock:
-                g = self._http("GET", "gestalt")
+                g = self._run(TwinklyClient.get_details)
         except Exception as e:
             return "did not say what it is (%s: %s)" % (e.__class__.__name__, e)
         protocol = ("Gen 1, " if self.gen1 else "") + "UDP v%d" % self.rt_version
@@ -2989,7 +3072,7 @@ def device_uid(c):
         if c.kind == "hue":
             return str((hue.bridge_info(c.bridge_ip) or {}).get("id") or "")
         with c.lock:
-            g = c._http("GET", "gestalt")
+            g = c._run(TwinklyClient.get_details)
         return str(g.get("mac") or g.get("uuid") or "")
     except Exception:
         return ""
@@ -3063,7 +3146,7 @@ def look_for(c):
                 if ip == c.ip or taken(ip):
                     continue
                 try:
-                    g = Controller(c.name, ip)._http("GET", "gestalt")
+                    g = Controller(c.name, ip)._run(TwinklyClient.get_details)
                 except Exception:
                     continue
                 if twinkly_identity(g.get("mac") or g.get("uuid")) == hardware_key(c):
@@ -3786,7 +3869,7 @@ def studio_read_layout(expected=None):
         raise StudioError("Some of these lights keep no map of their own to read. Run the Setup Wizard to read them again.")
     for c in CONTROLLERS:
         try:
-            reply = c.call("GET", "led/layout/full")
+            reply = c.call(TwinklyClient.get_layout)
         except LayoutUnavailable as err:
             raise StudioError("%s has no stored map. Use Map lights on the phone." % c.name) from err
         coords += controller_coords(reply, c.name, c.leds)
@@ -5203,7 +5286,7 @@ def describe_twinkly(ip, test_pro):
     c = setup_controller(ip)
     try:
         with c.lock:
-            g = c._http("GET", "gestalt")                  # Public request without a session header.
+            g = c._run(TwinklyClient.get_details)                  # Public request without a session header.
             c.down = False
             # Searches can run while an effect plays. Only configure a wizard-owned
             # connection here. The live sender changes protocol only on setup_save.
@@ -5220,8 +5303,8 @@ def describe_twinkly(ip, test_pro):
             if not twinkly_pro(g) and not parse_fw_version(firmware) and (
                     gen1 or g.get("fw_family") or g.get("hardware_version")):
                 try:
-                    firmware = c._http("GET", "fw/version").get("version", "")
-                except (OSError, ValueError, ControllerError, HTTPException):
+                    firmware = c._run(TwinklyClient.get_firmware_version).get("version", "")
+                except (OSError, ValueError, ControllerError, aiohttp.ClientError):
                     firmware = ""
             protocol = twinkly_rt_version(g, firmware, previous)
             if not active:
@@ -5250,10 +5333,10 @@ def describe_twinkly(ip, test_pro):
         if gen1:
             # Some Gen 1 firmware does not reply to /summary.
             # Confirm a request with authentication before you treat a missing map as supported.
-            c.call("GET", "led/mode")
+            c.call(TwinklyClient.get_mode)
             group = {}
         else:
-            group = c.call("GET", "summary", test_pro=trial).get("group") or {}
+            group = c.call(TwinklyClient.summary, test_pro=trial).get("group") or {}
         info["signedIn"] = True
         if group.get("mode") in ("master", "slave") and group.get("uid"):
             info["group"] = {"uid": str(group["uid"]), "leader": group["mode"] == "master",
@@ -5264,6 +5347,7 @@ def describe_twinkly(ip, test_pro):
         info["compatibilityMode"] = mode
     except (ControllerError, ValueError, TypeError):
         pass
+    print(info)
     return info
 
 
@@ -5339,23 +5423,16 @@ def setup_pro_test(c, mode):
     with c.lock:
         if c.token:
             return "A new session is available. Try again."
-        # Ask only the selected controller. No proxies, redirects or v1 credentials.
-        conn = HTTPConnection(c.ip, timeout=RETRY_TIMEOUT)
         firmware = "unknown"
         try:
-            conn.request("GET", "/xled/v1/fw/version")
-            with conn.getresponse() as resp:
-                if resp.status == 200:
-                    reply = json.loads(resp.read(1024))
-                    version = reply.get("version") if isinstance(reply, dict) else None
-                    if isinstance(version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,4}", version):
-                        firmware = version
-        except (ValueError, OSError, HTTPException):
+            version = c._run(TwinklyClient.get_firmware_version, timeout=RETRY_TIMEOUT).get("version")
+            if isinstance(version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,4}", version):
+                firmware = version
+        except (OSError, ValueError, ControllerError, aiohttp.ClientError):
             pass                            # Continue the test without a firmware version.
-        finally:
-            conn.close()
         note("%s TWPRO500WRLP: firmware %s, Compatibility Mode %s. Testing POST %s." %
              (c.ip, firmware, mode, PRO_START))
+        conn = HTTPConnection(c.ip, timeout=RETRY_TIMEOUT)
         try:
             conn.request("POST", PRO_START, secure.twinkly_start(), {"Content-Type": "application/x-protobuf"})
             with conn.getresponse() as resp:
@@ -5420,7 +5497,7 @@ def read_twinkly(ips, test_pro, allow_default):
             groups.setdefault(group["uid"], []).append((group, d["leds"]))
         placeholder = False
         try:
-            layout = c.call("GET", "led/layout/full")
+            layout = c.call(TwinklyClient.get_layout)
         except LayoutUnavailable as e:
             if not d["gen1"] or not allow_default or d["inUse"] or d["scene"]:
                 raise StudioError("%s has no stored map. The existing map is unchanged. Use Map lights on the phone." % d["name"]) from e
@@ -5436,7 +5513,7 @@ def read_twinkly(ips, test_pro, allow_default):
         else:
             coords += controller_coords(layout, d["name"], d["leds"])
         try:
-            parts = [(int(s["first_led_id"]), int(s["length"])) for s in c.call("GET", "led/config").get("strings", [])]
+            parts = [(int(s["first_led_id"]), int(s["length"])) for s in c.call(TwinklyClient.get_led_config).get("strings", [])]
             parts = [(a, n) for a, n in parts if n > 0 and 0 <= a and a + n <= d["leds"]]
         except (ControllerError, KeyError, ValueError, TypeError) as e:
             if d["gen1"] and isinstance(e, SignInError):

@@ -2,7 +2,7 @@
 
 # Install on Linux (Ubuntu, Debian, Raspberry Pi)
 
-Install LED Studio on a PC, a home server, or a Raspberry Pi. Connect the computer to the same network as the lights. Keep the computer on during light playback. Python 3 is necessary for LED Studio. Ubuntu 20.04 or later, Debian, and Raspberry Pi OS include Python 3.
+Install LED Studio on a PC, a home server, or a Raspberry Pi. Connect the computer to the same network as the lights. Keep the computer on during light playback. LED Studio needs Python 3.11 or newer with virtual environment support. On Debian, Ubuntu, and Raspberry Pi OS, install `python3-venv` if the installer reports that virtual environment support is missing.
 
 ## Install
 

@@ -1,0 +1,751 @@
+[
+  {
+    "led_mode": {
+      "mode": "movie",
+      "detect_mode": 0,
+      "shop_mode": 0,
+      "id": 2,
+      "unique_id": "F6FBBE4A-1B44-4D6D-A594-FB9286872FFA",
+      "name": "Color Snow"
+    },
+    "timer": {
+      "time_now": 49835,
+      "time_on": -1,
+      "time_off": -1,
+      "tz": "CST6CDT,M3.2.0,M11.1.0"
+    },
+    "music": {
+      "enabled": 1,
+      "active": 0,
+      "mode": "auto",
+      "auto_mode": "effectsets",
+      "current_driverset": 0,
+      "mood_index": 0
+    },
+    "filters": [
+      { "filter": "brightness", "config": { "value": 100, "mode": "enabled" } },
+      { "filter": "hue", "config": { "value": 0, "mode": "disabled" } },
+      { "filter": "saturation", "config": { "value": 0, "mode": "disabled" } }
+    ],
+    "group": {
+      "mode": "master",
+      "uid": "BA6D72DD-F779-42DC-9449-6889D1EC72BE",
+      "size": 1600,
+      "time_sync": "False",
+      "sync_on_time": "False",
+      "compat_mode": 0
+    },
+    "color": {
+      "hue": 110,
+      "saturation": 249,
+      "value": 255,
+      "red": 48,
+      "green": 255,
+      "blue": 6
+    },
+    "layout": { "uuid": "8E8031CE-F351-5ED7-7D5E-1AE0D549FD5C" },
+    "code": 1000
+  },
+  {
+    "ip": "10.1.4.114",
+    "name": "String 4",
+    "product": "TWS400STV",
+    "hardware": "a7255db54fc1522af0342c462dd5fe856ee95ec2b23af7c3c4d9f2911a50e14e",
+    "leds": 400,
+    "bytes": 3,
+    "profile": "RGB",
+    "frameRate": 14.27,
+    "movieCapacity": 3382,
+    "inUse": "False",
+    "gen1": "False",
+    "rtVersion": 3,
+    "scene": "None",
+    "group": {
+      "uid": "BA6D72DD-F779-42DC-9449-6889D1EC72BE",
+      "leader": "True",
+      "offset": 0,
+      "size": 1600
+    },
+    "signedIn": "True"
+  },
+  {
+    "led_mode": {
+      "mode": "movie",
+      "detect_mode": 0,
+      "shop_mode": 0,
+      "id": 3,
+      "unique_id": "AEF26F06-E3DC-4553-9353-FCB327C41019",
+      "name": "Color Snow"
+    },
+    "timer": {
+      "time_now": 49835,
+      "time_on": 28200,
+      "time_off": 77400,
+      "tz": "CST6CDT,M3.2.0,M11.1.0"
+    },
+    "music": {
+      "enabled": 1,
+      "active": 0,
+      "mode": "auto",
+      "auto_mode": "effectsets",
+      "current_driverset": 0,
+      "mood_index": 0
+    },
+    "filters": [
+      { "filter": "brightness", "config": { "value": 100, "mode": "enabled" } },
+      { "filter": "hue", "config": { "value": 0, "mode": "disabled" } },
+      { "filter": "saturation", "config": { "value": 0, "mode": "disabled" } }
+    ],
+    "group": {
+      "mode": "none",
+      "time_sync": "False",
+      "sync_on_time": "False",
+      "compat_mode": 0
+    },
+    "color": {
+      "hue": 329,
+      "saturation": 255,
+      "value": 255,
+      "red": 255,
+      "green": 0,
+      "blue": 132
+    },
+    "layout": { "uuid": "D7D73807-23D9-8746-163D-E3064E3FD049" },
+    "code": 1000
+  },
+  {
+    "ip": "10.1.4.101",
+    "name": "Wreath",
+    "product": "TWD060STP",
+    "hardware": "5a748ca8bdbf2e49ed460d6624b85ff97fa89e741d2863b99f59ed0812eea2a9",
+    "leds": 60,
+    "bytes": 3,
+    "profile": "RGB",
+    "frameRate": 40.0,
+    "movieCapacity": 21141,
+    "inUse": "False",
+    "gen1": "False",
+    "rtVersion": 3,
+    "scene": "None",
+    "group": "None",
+    "signedIn": "True"
+  },
+  {
+    "led_mode": {
+      "mode": "movie",
+      "detect_mode": 0,
+      "shop_mode": 0,
+      "id": 0,
+      "unique_id": "ED7FB421-30BB-4F8F-B133-3B7326EA9871",
+      "name": "Santa's Run"
+    },
+    "timer": {
+      "time_now": 49835,
+      "time_on": -1,
+      "time_off": -1,
+      "tz": "CST6CDT,M3.2.0,M11.1.0"
+    },
+    "music": {
+      "enabled": 1,
+      "active": 0,
+      "mode": "auto",
+      "auto_mode": "effectsets",
+      "current_driverset": 0,
+      "mood_index": 0
+    },
+    "filters": [
+      { "filter": "brightness", "config": { "value": 100, "mode": "enabled" } },
+      { "filter": "hue", "config": { "value": 0, "mode": "disabled" } },
+      { "filter": "saturation", "config": { "value": 0, "mode": "disabled" } }
+    ],
+    "group": {
+      "mode": "slave",
+      "uid": "4AF979C8-4179-4BE8-A27D-382377D52074",
+      "offset": 600,
+      "size": 1800,
+      "time_sync": "False",
+      "sync_on_time": "False",
+      "compat_mode": 0
+    },
+    "color": {
+      "hue": 0,
+      "saturation": 0,
+      "value": 255,
+      "red": 255,
+      "green": 255,
+      "blue": 255
+    },
+    "layout": { "uuid": "0062B61C-AEA4-AD2D-EB01-FB97E5B6E21F" },
+    "code": 1000
+  },
+  {
+    "ip": "10.1.4.112",
+    "name": "String 2",
+    "product": "TWS600STP",
+    "hardware": "4b9b32e1f7a9b072ca6e638628e5cb81c610e28388bc4ab6ddf35bd480e07469",
+    "leds": 600,
+    "bytes": 3,
+    "profile": "RGB",
+    "frameRate": 9.87,
+    "movieCapacity": 2245,
+    "inUse": "False",
+    "gen1": "False",
+    "rtVersion": 3,
+    "scene": "None",
+    "group": {
+      "uid": "4AF979C8-4179-4BE8-A27D-382377D52074",
+      "leader": "False",
+      "offset": 600,
+      "size": 1800
+    },
+    "signedIn": "True"
+  },
+  {
+    "led_mode": {
+      "mode": "playlist",
+      "detect_mode": 0,
+      "shop_mode": 0,
+      "movie": {
+        "id": 9,
+        "unique_id": "825FF940-FB6F-43EB-9920-C92CEC2ACB8F",
+        "name": "Candy Pattern",
+        "duration": 30
+      },
+      "name": "Playlist",
+      "unique_id": "D41D8CD9-8F00-B204-E980-0998ECF8427E"
+    },
+    "timer": {
+      "time_now": 49835,
+      "time_on": -1,
+      "time_off": -1,
+      "tz": "CST6CDT,M3.2.0,M11.1.0"
+    },
+    "music": {
+      "enabled": 1,
+      "active": 0,
+      "mode": "auto",
+      "auto_mode": "effectsets",
+      "current_driverset": 0,
+      "mood_index": 0
+    },
+    "filters": [
+      { "filter": "brightness", "config": { "value": 100, "mode": "enabled" } },
+      { "filter": "hue", "config": { "value": 0, "mode": "disabled" } },
+      { "filter": "saturation", "config": { "value": 0, "mode": "disabled" } }
+    ],
+    "group": {
+      "mode": "master",
+      "uid": "4AF979C8-4179-4BE8-A27D-382377D52074",
+      "size": 1800,
+      "time_sync": "False",
+      "sync_on_time": "False",
+      "compat_mode": 0
+    },
+    "color": {
+      "hue": 0,
+      "saturation": 0,
+      "value": 255,
+      "red": 255,
+      "green": 255,
+      "blue": 255
+    },
+    "layout": { "uuid": "2595A830-5477-5B58-D59D-6E9FDC1D8D2E" },
+    "code": 1000
+  },
+  {
+    "ip": "10.1.4.113",
+    "name": "String 1",
+    "product": "TWS600STP",
+    "hardware": "b442bf228c5c789ed1b2f4ee68094cbde3451e837159a8809c9b90b75375e32b",
+    "leds": 600,
+    "bytes": 3,
+    "profile": "RGB",
+    "frameRate": 9.87,
+    "movieCapacity": 2245,
+    "inUse": "False",
+    "gen1": "False",
+    "rtVersion": 3,
+    "scene": "None",
+    "group": {
+      "uid": "4AF979C8-4179-4BE8-A27D-382377D52074",
+      "leader": "True",
+      "offset": 0,
+      "size": 1800
+    },
+    "signedIn": "True"
+  },
+  {
+    "led_mode": {
+      "mode": "movie",
+      "detect_mode": 0,
+      "shop_mode": 0,
+      "id": 0,
+      "unique_id": "ED7FB421-30BB-4F8F-B133-3B7326EA9871",
+      "name": "Santa's Run"
+    },
+    "timer": {
+      "time_now": 49835,
+      "time_on": -1,
+      "time_off": -1,
+      "tz": "CST6CDT,M3.2.0,M11.1.0"
+    },
+    "music": {
+      "enabled": 1,
+      "active": 0,
+      "mode": "auto",
+      "auto_mode": "effectsets",
+      "current_driverset": 0,
+      "mood_index": 0
+    },
+    "filters": [
+      { "filter": "brightness", "config": { "value": 100, "mode": "enabled" } },
+      { "filter": "hue", "config": { "value": 0, "mode": "disabled" } },
+      { "filter": "saturation", "config": { "value": 0, "mode": "disabled" } }
+    ],
+    "group": {
+      "mode": "slave",
+      "uid": "4AF979C8-4179-4BE8-A27D-382377D52074",
+      "offset": 1200,
+      "size": 1800,
+      "time_sync": "False",
+      "sync_on_time": "False",
+      "compat_mode": 0
+    },
+    "color": {
+      "hue": 0,
+      "saturation": 0,
+      "value": 255,
+      "red": 255,
+      "green": 255,
+      "blue": 255
+    },
+    "layout": { "uuid": "C92CE1BF-51B8-CE57-799C-38D2B868447F" },
+    "code": 1000
+  },
+  {
+    "ip": "10.1.4.111",
+    "name": "String 3",
+    "product": "TWS600STP",
+    "hardware": "21609b9eddb1ab3bd91803dce0a2fd769d13df1e760e5295c305a513294b8942",
+    "leds": 600,
+    "bytes": 3,
+    "profile": "RGB",
+    "frameRate": 9.87,
+    "movieCapacity": 2245,
+    "inUse": "False",
+    "gen1": "False",
+    "rtVersion": 3,
+    "scene": "None",
+    "group": {
+      "uid": "4AF979C8-4179-4BE8-A27D-382377D52074",
+      "leader": "False",
+      "offset": 1200,
+      "size": 1800
+    },
+    "signedIn": "True"
+  },
+  {
+    "led_mode": {
+      "mode": "movie",
+      "detect_mode": 0,
+      "shop_mode": 0,
+      "id": 10,
+      "unique_id": "1F16EBA5-BC6C-4B7B-941B-E0143D1EB384",
+      "name": "Cotton Candy"
+    },
+    "timer": {
+      "time_now": 49835,
+      "time_on": -1,
+      "time_off": -1,
+      "tz": "CST6CDT,M3.2.0,M11.1.0"
+    },
+    "music": {
+      "enabled": 1,
+      "active": 0,
+      "mode": "auto",
+      "auto_mode": "effectsets",
+      "current_driverset": 0,
+      "mood_index": 0
+    },
+    "filters": [
+      { "filter": "brightness", "config": { "value": 100, "mode": "enabled" } },
+      { "filter": "hue", "config": { "value": 0, "mode": "disabled" } },
+      { "filter": "saturation", "config": { "value": 0, "mode": "disabled" } }
+    ],
+    "group": {
+      "mode": "slave",
+      "uid": "3B092B4B-D9D1-400F-8195-A74BE4F9076B",
+      "offset": 190,
+      "size": 380,
+      "time_sync": "False",
+      "sync_on_time": "False",
+      "compat_mode": 0
+    },
+    "color": {
+      "hue": 248,
+      "saturation": 255,
+      "value": 77,
+      "red": 10,
+      "green": 0,
+      "blue": 77
+    },
+    "layout": { "uuid": "2956264A-7ADD-1872-497A-C4879AF002BD" },
+    "code": 1000
+  },
+  {
+    "ip": "10.1.4.103",
+    "name": "Icicle 2",
+    "product": "TWI190STP1",
+    "hardware": "437b6ef183fd3598da54728155fae85ad53761cf1e5fa967da1a2e39b3e7a6a2",
+    "leds": 190,
+    "bytes": 3,
+    "profile": "RGB",
+    "frameRate": 37.8,
+    "movieCapacity": 7047,
+    "inUse": "False",
+    "gen1": "False",
+    "rtVersion": 3,
+    "scene": "None",
+    "group": {
+      "uid": "3B092B4B-D9D1-400F-8195-A74BE4F9076B",
+      "leader": "False",
+      "offset": 190,
+      "size": 380
+    },
+    "signedIn": "True"
+  },
+  {
+    "led_mode": {
+      "mode": "movie",
+      "detect_mode": 0,
+      "shop_mode": 0,
+      "id": 6,
+      "unique_id": "A5E838B2-D346-4AF8-A621-BAA7642692C8",
+      "name": "Color Snow"
+    },
+    "timer": {
+      "time_now": 49835,
+      "time_on": -1,
+      "time_off": -1,
+      "tz": "CST6CDT,M3.2.0,M11.1.0"
+    },
+    "music": {
+      "enabled": 1,
+      "active": 0,
+      "mode": "auto",
+      "auto_mode": "effectsets",
+      "current_driverset": 0,
+      "mood_index": 0
+    },
+    "filters": [
+      { "filter": "brightness", "config": { "value": 100, "mode": "enabled" } },
+      { "filter": "hue", "config": { "value": 0, "mode": "disabled" } },
+      { "filter": "saturation", "config": { "value": 0, "mode": "disabled" } }
+    ],
+    "group": {
+      "mode": "none",
+      "time_sync": "False",
+      "sync_on_time": "False",
+      "compat_mode": 0
+    },
+    "color": {
+      "hue": 248,
+      "saturation": 255,
+      "value": 77,
+      "red": 10,
+      "green": 0,
+      "blue": 77
+    },
+    "layout": { "uuid": "53579AD2-FCF1-9DA7-CC20-380C7F788B36" },
+    "code": 1000
+  },
+  {
+    "ip": "10.1.4.115",
+    "name": "Star Thing",
+    "product": "TWS750STP",
+    "hardware": "8818817357afdcc6935ff03b566cfe87176811b1386660c466d3335b4b55a6b3",
+    "leds": 750,
+    "bytes": 3,
+    "profile": "RGB",
+    "frameRate": 21.08,
+    "movieCapacity": 1799,
+    "inUse": "False",
+    "gen1": "False",
+    "rtVersion": 3,
+    "scene": "None",
+    "group": "None",
+    "signedIn": "True"
+  },
+  {
+    "led_mode": {
+      "mode": "movie",
+      "detect_mode": 0,
+      "shop_mode": 0,
+      "id": 10,
+      "unique_id": "1F16EBA5-BC6C-4B7B-941B-E0143D1EB384",
+      "name": "Cotton Candy"
+    },
+    "timer": {
+      "time_now": 49835,
+      "time_on": -1,
+      "time_off": -1,
+      "tz": "CST6CDT,M3.2.0,M11.1.0"
+    },
+    "music": {
+      "enabled": 1,
+      "active": 0,
+      "mode": "auto",
+      "auto_mode": "effectsets",
+      "current_driverset": 0,
+      "mood_index": 0
+    },
+    "filters": [
+      { "filter": "brightness", "config": { "value": 100, "mode": "enabled" } },
+      { "filter": "hue", "config": { "value": 0, "mode": "disabled" } },
+      { "filter": "saturation", "config": { "value": 0, "mode": "disabled" } }
+    ],
+    "group": {
+      "mode": "none",
+      "time_sync": "False",
+      "sync_on_time": "False",
+      "compat_mode": 0
+    },
+    "color": {
+      "hue": 28,
+      "saturation": 255,
+      "value": 255,
+      "red": 255,
+      "green": 119,
+      "blue": 0
+    },
+    "layout": { "uuid": "F3E4FE47-7391-90FF-C422-9451A69E7E55" },
+    "code": 1000
+  },
+  {
+    "ip": "10.1.4.102",
+    "name": "Icicle 1",
+    "product": "TWI190STP1",
+    "hardware": "e05e9810c266c82a52a5641623611d71e2795af81184ee4de03e3af1fde4ec41",
+    "leds": 190,
+    "bytes": 3,
+    "profile": "RGB",
+    "frameRate": 37.8,
+    "movieCapacity": 7047,
+    "inUse": "False",
+    "gen1": "False",
+    "rtVersion": 3,
+    "scene": "None",
+    "group": "None",
+    "signedIn": "True"
+  },
+  {
+    "led_mode": {
+      "mode": "movie",
+      "detect_mode": 0,
+      "shop_mode": 0,
+      "id": 2,
+      "unique_id": "F6FBBE4A-1B44-4D6D-A594-FB9286872FFA",
+      "name": "Color Snow"
+    },
+    "timer": {
+      "time_now": 49835,
+      "time_on": -1,
+      "time_off": -1,
+      "tz": "CST6CDT,M3.2.0,M11.1.0"
+    },
+    "music": {
+      "enabled": 1,
+      "active": 0,
+      "mode": "auto",
+      "auto_mode": "effectsets",
+      "current_driverset": 0,
+      "mood_index": 0
+    },
+    "filters": [
+      { "filter": "brightness", "config": { "value": 100, "mode": "enabled" } },
+      { "filter": "hue", "config": { "value": 0, "mode": "disabled" } },
+      { "filter": "saturation", "config": { "value": 0, "mode": "disabled" } }
+    ],
+    "group": {
+      "mode": "slave",
+      "uid": "BA6D72DD-F779-42DC-9449-6889D1EC72BE",
+      "offset": 400,
+      "size": 1600,
+      "time_sync": "False",
+      "sync_on_time": "False",
+      "compat_mode": 0
+    },
+    "color": {
+      "hue": 110,
+      "saturation": 249,
+      "value": 255,
+      "red": 48,
+      "green": 255,
+      "blue": 6
+    },
+    "layout": { "uuid": "9E635B3D-1CC9-975C-AA42-6C283164A661" },
+    "code": 1000
+  },
+  {
+    "ip": "10.1.4.116",
+    "name": "String 6",
+    "product": "TWS400STV",
+    "hardware": "3449cc5f35f050142243ebb9e41bc82ad1d83e6a494e0f51cb83806b5abcacb0",
+    "leds": 400,
+    "bytes": 3,
+    "profile": "RGB",
+    "frameRate": 14.27,
+    "movieCapacity": 3382,
+    "inUse": "False",
+    "gen1": "False",
+    "rtVersion": 3,
+    "scene": "None",
+    "group": {
+      "uid": "BA6D72DD-F779-42DC-9449-6889D1EC72BE",
+      "leader": "False",
+      "offset": 400,
+      "size": 1600
+    },
+    "signedIn": "True"
+  },
+  {
+    "led_mode": {
+      "mode": "movie",
+      "detect_mode": 0,
+      "shop_mode": 0,
+      "id": 2,
+      "unique_id": "F6FBBE4A-1B44-4D6D-A594-FB9286872FFA",
+      "name": "Color Snow"
+    },
+    "timer": {
+      "time_now": 49835,
+      "time_on": -1,
+      "time_off": -1,
+      "tz": "CST6CDT,M3.2.0,M11.1.0"
+    },
+    "music": {
+      "enabled": 1,
+      "active": 0,
+      "mode": "auto",
+      "auto_mode": "effectsets",
+      "current_driverset": 0,
+      "mood_index": 0
+    },
+    "filters": [
+      { "filter": "brightness", "config": { "value": 100, "mode": "enabled" } },
+      { "filter": "hue", "config": { "value": 0, "mode": "disabled" } },
+      { "filter": "saturation", "config": { "value": 0, "mode": "disabled" } }
+    ],
+    "group": {
+      "mode": "slave",
+      "uid": "BA6D72DD-F779-42DC-9449-6889D1EC72BE",
+      "offset": 800,
+      "size": 1600,
+      "time_sync": "False",
+      "sync_on_time": "False",
+      "compat_mode": 0
+    },
+    "color": {
+      "hue": 110,
+      "saturation": 249,
+      "value": 255,
+      "red": 48,
+      "green": 255,
+      "blue": 6
+    },
+    "layout": { "uuid": "F51956AF-8573-545C-8A99-748540DEF126" },
+    "code": 1000
+  },
+  {
+    "ip": "10.1.4.117",
+    "name": "String 7",
+    "product": "TWS400STV",
+    "hardware": "1f917bd07bfc96a0163bc52328538ff92f003bedaebfd133a62a93e8dea4e81a",
+    "leds": 400,
+    "bytes": 3,
+    "profile": "RGB",
+    "frameRate": 14.27,
+    "movieCapacity": 3382,
+    "inUse": "False",
+    "gen1": "False",
+    "rtVersion": 3,
+    "scene": "None",
+    "group": {
+      "uid": "BA6D72DD-F779-42DC-9449-6889D1EC72BE",
+      "leader": "False",
+      "offset": 800,
+      "size": 1600
+    },
+    "signedIn": "True"
+  },
+  {
+    "led_mode": {
+      "mode": "movie",
+      "detect_mode": 0,
+      "shop_mode": 0,
+      "id": 2,
+      "unique_id": "F6FBBE4A-1B44-4D6D-A594-FB9286872FFA",
+      "name": "Color Snow"
+    },
+    "timer": {
+      "time_now": 49835,
+      "time_on": -1,
+      "time_off": -1,
+      "tz": "CST6CDT,M3.2.0,M11.1.0"
+    },
+    "music": {
+      "enabled": 1,
+      "active": 0,
+      "mode": "auto",
+      "auto_mode": "effectsets",
+      "current_driverset": 0,
+      "mood_index": 0
+    },
+    "filters": [
+      { "filter": "brightness", "config": { "value": 100, "mode": "enabled" } },
+      { "filter": "hue", "config": { "value": 0, "mode": "disabled" } },
+      { "filter": "saturation", "config": { "value": 0, "mode": "disabled" } }
+    ],
+    "group": {
+      "mode": "slave",
+      "uid": "BA6D72DD-F779-42DC-9449-6889D1EC72BE",
+      "offset": 1200,
+      "size": 1600,
+      "time_sync": "False",
+      "sync_on_time": "False",
+      "compat_mode": 0
+    },
+    "color": {
+      "hue": 110,
+      "saturation": 249,
+      "value": 255,
+      "red": 48,
+      "green": 255,
+      "blue": 6
+    },
+    "layout": { "uuid": "4D4B126D-12C9-992D-E8BB-0B73D346158D" },
+    "code": 1000
+  },
+  {
+    "ip": "10.1.4.118",
+    "name": "String 8",
+    "product": "TWS400STV",
+    "hardware": "62e769c48d0de2bb65a1dbf82e57cf1e0a970b558c079bb77f18018fad68951c",
+    "leds": 400,
+    "bytes": 3,
+    "profile": "RGB",
+    "frameRate": 14.27,
+    "movieCapacity": 3382,
+    "inUse": "False",
+    "gen1": "False",
+    "rtVersion": 3,
+    "scene": "None",
+    "group": {
+      "uid": "BA6D72DD-F779-42DC-9449-6889D1EC72BE",
+      "leader": "False",
+      "offset": 1200,
+      "size": 1600
+    },
+    "signedIn": "True"
+  }
+]

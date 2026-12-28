@@ -1,10 +1,16 @@
 # LED Studio and the Remote in Docker. See INSTALL-DOCKER.md.
 FROM python:3.12-alpine
 
-# Update the base image packages and remove pip.
+# Update the base image packages, install the Python dependencies, and remove pip.
 # Install time zone data for timers that use TZ.
+COPY led-studio/requirements.txt /tmp/requirements.txt
 RUN apk upgrade --no-cache \
  && apk add --no-cache tzdata \
+ && (python -m pip install --no-cache-dir --only-binary=:all: -r /tmp/requirements.txt \
+     || (apk add --no-cache --virtual .ttls-build build-base \
+         && python -m pip install --no-cache-dir -r /tmp/requirements.txt \
+         && apk del .ttls-build)) \
+ && rm -f /tmp/requirements.txt \
  && python -m pip uninstall -y --root-user-action=ignore pip \
  && rm -rf /usr/local/lib/python3*/ensurepip /root/.cache
 
@@ -17,7 +23,7 @@ RUN set -eu; \
     apk del --no-network .python-rundeps; \
     rm -rf /usr/local/lib/python3*/sqlite3 /usr/local/lib/python3*/lib-dynload/_sqlite3*.so; \
     if apk info -e sqlite-libs; then exit 1; fi; \
-    python -c "import bz2, ctypes, hashlib, http.server, json, lzma, ssl, zipfile"
+    python -c "import bz2, ctypes, hashlib, http.server, json, lzma, ssl, zipfile; from ttls.client import Twinkly"
 
 COPY led-studio/ /app/
 COPY docker/start.py /start.py

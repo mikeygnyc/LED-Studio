@@ -79,7 +79,19 @@ To update LED Studio, follow the update procedure in the guide for your platform
 
 ### Run from source
 
-For a separate beta installation, extract the [source ZIP][source] into a new folder. Open a terminal in the parent folder of `led-studio`. Run `python3 led-studio/server.py --port 18080 --secure-port 18443`. On Windows, use `py -3` in place of `python3`. Keep the terminal open. Open `http://localhost:18080/studio/` in a browser. Use only one installation at a time to control each light.
+For a separate beta installation, extract the [source ZIP][source] into a new folder. Open a terminal in the parent folder of `led-studio`. Use Python 3.11 or newer to install the dependencies and start the server.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r led-studio/requirements.txt
+.venv/bin/python led-studio/server.py --port 18080 --secure-port 18443
+```
+
+On Windows, create the environment with `py -3 -m venv .venv` and use `.venv\Scripts\python.exe` for the other two commands. Keep the terminal open. Open `http://localhost:18080/studio/` in a browser. Use only one installation at a time to control each light.
+
+#### Debug in VS Code
+
+Open the repository root in VS Code and install the recommended Python extension. Set a breakpoint in `led-studio/server.py` and press **F5** to launch **LED Studio: Python Server**. Before starting, VS Code creates `.venv` if needed and installs the Python dependencies. If VS Code has selected an older interpreter, use **Python: Select Interpreter** to choose Python 3.11 or newer. Open `http://localhost:18080/studio/` in a browser. The debug session uses the checkout's local LED Studio data.
 
 ## On a Raspberry Pi
 

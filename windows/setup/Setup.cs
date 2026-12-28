@@ -109,10 +109,12 @@ static class Core
 
     // ---------- Python ----------
 
-    // Return the path to Python 3.8 or later, or null if unavailable. Omit the Microsoft Store placeholder.
+    const string PythonEnvironment = ".led-studio-python";
+
+    // Return the path to Python 3.11 or later, or null if unavailable. Omit the Microsoft Store placeholder.
     public static string FindPython()
     {
-        const string ask = "-c \"import sys; print(sys.executable if sys.version_info >= (3, 8) else '')\"";
+        const string ask = "-c \"import sys; print(sys.executable if sys.version_info >= (3, 11) else '')\"";
         foreach (string[] attempt in new string[][] { new[] { "py", "-3 " }, new[] { "python", "" }, new[] { "python3", "" } })
         {
             int code;
@@ -132,7 +134,10 @@ static class Core
                 foreach (string folder in folders)
                 {
                     string exe = Path.Combine(folder, "python.exe");
-                    if (File.Exists(exe)) { return exe; }
+                    if (!File.Exists(exe)) { continue; }
+                    int code;
+                    string found = Run(exe, ask, 15, out code);
+                    if (code == 0 && !String.IsNullOrWhiteSpace(found)) { return exe; }
                 }
             }
             catch { }
@@ -651,6 +656,12 @@ static class Core
     public static int RemoveOwnFiles(string dir)
     {
         int gone = 0;
+        try
+        {
+            string environment = LocalPath(dir, PythonEnvironment);
+            if (File.Exists(LocalPath(dir, PythonEnvironment + "/pyvenv.cfg"))) { Directory.Delete(environment, true); }
+        }
+        catch { }
         foreach (string name in ProgramFiles())
         {
             gone += RemoveFile(dir, name);
@@ -686,7 +697,7 @@ static class Core
         catch { }
         RemoveEmpty(dir, "scenes");
         RemoveMatching(dir, "", @"^(scenes|server-settings|playlists|categories|hue-bridges|scene-builder)\.json(\.tmp)?$");
-        RemoveMatching(dir, "logs", @"^(led-studio(\.[12])?\.log|setup\.log(\.old)?)$");
+        RemoveMatching(dir, "logs", @"^(led-studio(\.[12])?\.log|setup\.log(\.old)?|pip\.log)$");
         RemoveMatching(dir, "secure", @"^(certificate\.(json|pem)|key\.pem)$");
         RemoveMatching(dir, "studio/my-effects", @"^(.+\.js(\.tmp|\.[0-9a-f]{16}\.old)?|\.deleted(\.tmp)?)$");
         RemoveEmpty(dir, "studio");
@@ -749,6 +760,16 @@ static class Core
         say("Copying the program...", 15);
         Directory.CreateDirectory(dir);
         int added = CopyProgram(dir);
+        say("Installing Twinkly support...", 35);
+        int code;
+        string environment = LocalPath(dir, PythonEnvironment);
+        Run(python, "-m venv \"" + environment + "\"", 120, out code);
+        if (code != 0) { throw new IOException("Could not create the LED Studio Python environment."); }
+        python = LocalPath(dir, PythonEnvironment + "/Scripts/python.exe");
+        string requirements = LocalPath(dir, "requirements.txt");
+        string pipLog = LocalPath(dir, "logs/pip.log");
+        Run(python, "-m pip --log \"" + pipLog + "\" install -r \"" + requirements + "\"", 300, out code);
+        if (code != 0) { throw new IOException("Could not install Twinkly support. See " + pipLog); }
         for (int attempt = 0; ; attempt++)               // the old copy of this program may take a moment to let go
         {
             try { Unlock(exe); File.Copy(ExePath, exe, true); Unlock(exe); break; }
@@ -1060,7 +1081,7 @@ class Wizard : Form
         {
             title.Text = "One thing is needed first";
             subtitle.Text = "LED Studio runs on Python, which is free.";
-            Words("Python is not on this PC yet. Setup can add it for you now (it comes from Python's own publisher, through Windows' package manager), or you can install it yourself from python.org and then press \"Look again\".", 4, 64);
+            Words("LED Studio needs Python 3.11 or newer. Setup can install Python through Windows' package manager, or you can install it from python.org and press \"Look again\".", 4, 64);
             pythonInstall = new Button(); pythonInstall.Text = "Install Python for me"; Place(pythonInstall, 0, 80, 170, 30);
             Button again = new Button(); again.Text = "Look again"; Place(again, 180, 80, 100, 30);
             LinkLabel site = new LinkLabel(); site.Text = "Open python.org"; Place(site, 292, 87, 150, 20);

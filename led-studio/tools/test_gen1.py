@@ -1,14 +1,13 @@
 """Twinkly setup, session, layout and frame regression tests. No network or actual configuration."""
 import base64
 import importlib.util
-import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from test_twinkly import mock_twinkly_http
 
 STUDIO = Path(__file__).resolve().parents[1]
 TOKEN = base64.b64encode(b"12345678").decode()
@@ -26,7 +25,7 @@ class Gen1(unittest.TestCase):
         with patch.object(sys, "path", [str(STUDIO), *sys.path]):
             spec.loader.exec_module(e)
         self.addCleanup(e.POOL.shutdown)
-        e.OPENER = self
+        mock_twinkly_http(self, e, self.respond)
         self.clock = 1000.0
         e.time = Mock(wraps=e.time, monotonic=lambda: self.clock, sleep=self.advance)
         self.ip = "127.0.0.2"
@@ -41,17 +40,17 @@ class Gen1(unittest.TestCase):
     def advance(self, seconds):
         self.clock += seconds
 
-    def open(self, req, timeout):
-        path = req.selector.split("/xled/v1/")[1]
+    def respond(self, url, headers, **kwargs):
+        path = url.split("/xled/v1/")[1]
         self.calls.append((path, self.clock))
         expected = None if path in ("gestalt", "fw/version", "login") else TOKEN
-        self.assertEqual(req.get_header("X-auth-token"), expected)
+        self.assertEqual(headers.get("X-Auth-Token"), expected)
         answer = self.answers[path]
         if isinstance(answer, list):
             answer = answer.pop(0)
         if isinstance(answer, int):
-            raise HTTPError(req.full_url, answer, "test reply", {}, None)
-        return io.BytesIO(json.dumps({"code": 1000, **answer}).encode())
+            return answer
+        return {"code": 1000, **answer}
 
     def read(self):
         return self.e.setup_read([self.ip])
@@ -181,14 +180,15 @@ class Gen1(unittest.TestCase):
             width = c.bytes_per_led
             c.send(sock, e.output_frame(c, b"\xff" * (c.leds * width)))
             packets = [call.args[0] for call in sock.sendto.call_args_list]
+            version = len(packets) if c.rt_version == 2 else c.rt_version
             for i, p in enumerate(packets):
-                self.assertEqual(p[:9], bytes([c.rt_version]) + b"12345678")
-                if c.rt_version == 3:
-                    self.assertEqual(p[9:12], bytes([0, 0, i]))
-                    self.assertLessEqual(len(p), 912)
+                self.assertEqual(p[:9], bytes([version]) + b"12345678")
+                if c.rt_version == 1:
+                    self.assertEqual(p[9], c.leds)
                 else:
-                    self.assertEqual(p[9], c.leds if c.rt_version == 1 else 0)
-            body = b"".join(p[12 if c.rt_version == 3 else 10:] for p in packets)
+                    self.assertEqual(p[9:12], bytes([0, 0, i]))
+                    self.assertLessEqual(len(p), 12 + 300 * width)
+            body = b"".join(p[10 if c.rt_version == 1 else 12:] for p in packets)
             self.assertEqual(body, b"\xff" * (49 * width) + bytes(25 * width) + b"\xff" * ((c.leds - 74) * width))
 
     def test_cache_expiry_controls_and_flash(self):

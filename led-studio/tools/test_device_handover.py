@@ -18,13 +18,13 @@ class DeviceHandover(unittest.TestCase):
         self.server.save_setup(self.left, fixture.group(fixture.A, fixture.B, n=2))
         self.a, self.b = self.e.CONTROLLERS
         for c in (self.a, self.b):
-            c._http = Mock(side_effect=AssertionError("Unexpected device request"))
+            c._run = Mock(side_effect=AssertionError("Unexpected device request"))
             c.send = Mock(side_effect=AssertionError("Unexpected frame"))
 
     def test_reused_address_is_not_controlled_or_learned(self):
         e, c = self.e, self.a
         c.hardware = e.twinkly_identity("original")
-        c._http = Mock(return_value={"mac": "other"})
+        c._run = Mock(return_value={"mac": "other"})
         with self.assertRaises(e.ControllerError):
             c.go_live()
         self.assertTrue(c.down)
@@ -35,14 +35,14 @@ class DeviceHandover(unittest.TestCase):
         e.learn_uid(c)
         self.assertFalse(c.uid)
         self.assertTrue(c.down)
-        self.assertTrue(all(r.args == ("GET", "gestalt") for r in c._http.call_args_list))
+        self.assertTrue(all(r.args == (e.TwinklyClient.get_details,) for r in c._run.call_args_list))
 
     def test_find_saved_hardware_before_learning_uid(self):
         e, c = self.e, self.a
         c.hardware = e.twinkly_identity("original")
         with patch.object(e, "setup_broadcast", return_value={fixture.C}), \
                 patch.object(e, "setup_ask_each", return_value=set()), patch.object(e, "setup_neighbours", return_value=[]), \
-                patch.object(e.Controller, "_http", return_value={"mac": "ORIGINAL"}):
+                patch.object(e.Controller, "_run", return_value={"mac": "ORIGINAL"}):
             self.assertEqual(e.look_for(c), fixture.C)
 
     def test_playback_cancels_pending_camera_before_first_flash(self):

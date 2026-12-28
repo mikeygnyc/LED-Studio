@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Serve LED Studio and the Remote from one Python 3 process.
 
-The server uses the Python standard library. Connect it to the same network as the lights.
+The server uses ttls for Twinkly HTTP control. Connect it to the same network as the lights.
 Open http://<address>:<port>/ for the Remote. Use it on a phone to start a design.
 Open http://<address>:<port>/studio/ for the 3D view and effect editor.
 

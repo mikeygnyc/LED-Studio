@@ -29,6 +29,7 @@ catalogue-audit.html
 catalogue-status.xlsx
 
 # Python cache files.
+.venv/
 __pycache__/
 *.pyc
 

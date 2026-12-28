@@ -7,7 +7,7 @@ Use a PC with Windows 10 or 11. Connect the PC to the same network as the lights
 ## Install
 
 1. Download `LED-Studio-v1.392-BETA8-Windows-Setup.zip` from the [downloads page](https://github.com/Kloozek09/LED-Studio/releases/tag/v1.392-BETA8).
-2. Extract the ZIP file. Run `LED-Studio-v1.392-BETA8-Windows-Setup.exe`. Follow the instructions in the installer. If the PC does not have Python, the installer gives you the option to install it.
+2. Extract the ZIP file. Run `LED-Studio-v1.392-BETA8-Windows-Setup.exe`. Follow the instructions in the installer. If the PC needs Python 3.11 or newer, the installer gives you the option to install it.
 3. When Windows asks for permission, select **Yes**. This permission lets the installer configure automatic startup and phone access.
 
 The installer does not have a signature from a registered publisher. If Windows shows "Windows protected your PC", select **More info**. Select **Run anyway**.

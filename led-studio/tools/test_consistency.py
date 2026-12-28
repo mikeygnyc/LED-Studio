@@ -160,7 +160,7 @@ class Consistency(unittest.TestCase):
         with patch.object(e.CONTROLLERS[0], "call", return_value={"movies": []}) as request, \
                 patch.object(e.STREAMER, "stop") as stop:
             self.assertTrue(e.apply_action("/api/play", dict(id=self.uid, library=False)))
-            request.assert_called_once_with("GET", "movies")
+            request.assert_called_once_with(e.TwinklyClient.get_saved_movies)
             stop.assert_not_called()
         self.assertEqual(e.recall()["library"], self.uid)
 
