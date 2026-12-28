@@ -11,6 +11,32 @@ class Scene(unittest.TestCase):
     scene = fixture.SetupSafety.scene
     setUp = fixture.SetupSafety.setUp
 
+    def test_loading_saved_defaults_restores_the_room(self):
+        server = self.server
+        server.save_setup(self.left, fixture.group(fixture.A, n=4))
+        self.assertIsNone(server.save_builder(dict(keep="Default")))
+        place = dict(x=3, y=0, z=0, rx=0, ry=0, rz=0, size=1, tall=1)
+        self.assertIsNone(server.save_builder(dict(grid=0.5, snap=True, objects=dict(main=place))))
+        self.assertTrue(server.builder()["unsaved"])
+        self.assertIsNone(server.save_builder(dict(keep="Moved")))
+
+        self.scene("later")
+        self.assertIsNone(server.save_builder(dict(grid=0.5, snap=True, objects=dict(later=place))))
+        self.assertIsNone(server.save_builder(dict(load="Default")))
+        loaded = server.room_snapshot("main")["builder"]
+        self.assertEqual(loaded["objects"], {"later": place})
+        self.assertEqual(loaded["current"], "Default")
+        self.assertFalse(loaded["unsaved"])
+        self.assertIsNone(server.save_builder(dict(load="Moved")))
+        self.assertEqual(server.builder()["objects"], {"main": place, "later": place})
+
+        # Existing saves can have no stored placement for a light at its default position.
+        data = server.builder_data()
+        data["saved"]["Default"].pop("scenes")
+        server.write_json(server.BUILDER, data)
+        self.assertIsNone(server.save_builder(dict(load="Default")))
+        self.assertEqual(server.builder()["objects"], {})
+
     def test_thin_maps_keep_their_height_and_last_move(self):
         for height in (0.02, 0.05, 0.0759, 6):
             body = fixture.group(fixture.A, n=4)

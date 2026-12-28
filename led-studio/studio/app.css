@@ -332,6 +332,10 @@ body.tool-effect #code-section, body.tool-effect #tree-section { display: none; 
 .pill { padding: 2px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: 12px; font-weight: 600; }
 .pill.on { background: var(--mint); color: var(--accent-ink); }
 #pin-new { letter-spacing: .3em; font-variant-numeric: tabular-nums; }
+#bulk-types { margin-top: 14px; }
+#bulk-types summary { cursor: pointer; font-weight: 600; }
+.bulk-types { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-top: 10px; }
+.bulk-types input { accent-color: var(--accent); }
 .port-rows { display: grid; grid-template-columns: auto 130px; align-items: center; justify-content: start; gap: 10px 14px; margin-top: 14px; }
 .port-rows label { font-weight: 500; }
 .port-rows input { height: 36px; font-variant-numeric: tabular-nums; }
@@ -574,6 +578,7 @@ dialog.draw-pad {
 #wz-inspector h3 { margin-bottom: 10px; font-size: 12px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; }
 .wz-what h2 { font-size: 16px; }
 .wz-what p { margin-top: 4px; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.wz-change-effect { margin-top: 10px; }
 .wz-field { margin-top: 13px; }
 h3 + .wz-field { margin-top: 0; }
 .wz-field input[type="range"] { display: block; width: 100%; margin-top: 4px; }

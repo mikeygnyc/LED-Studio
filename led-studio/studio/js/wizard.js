@@ -199,7 +199,7 @@ export function createWizard(host) {
         wz.room = got;
         drawTimeline(); drawInspector();
         render();
-      }).catch(() => { if (waiting === wz.runId) { setStatus('Your scene could not be loaded. Try again in a moment.', 'error'); } });
+      }).catch(err => { if (waiting === wz.runId) { sceneError(err.message); } });
       return;
     }
     const room = wz.comp.room ? wz.room : null;
@@ -837,6 +837,9 @@ export function createWizard(host) {
     } else {
       const ty = Compose.type(L.type);
       const about = el('section', { className: 'wz-what' }, el('h2', { textContent: ty.name }), el('p', { textContent: ty.about }));
+      const change = el('button', { type: 'button', className: 'wz-change-effect', textContent: 'Change effect' });
+      change.addEventListener('click', () => pickLayer(change, L));
+      about.append(change);
       box.append(about);
       const style = ty.id === 'outline-line' && ty.params.find(p => p.key === 'motion');
       if (style) {
@@ -895,7 +898,7 @@ export function createWizard(host) {
     }
   }
 
-  // ---------- adding a layer ----------
+  // ---------- choosing a layer effect ----------
 
   // Render a preview for each layer type in the selection list.
   // Use its defaults and the current effect's LEDs. Cache the result by lights and layer type in kindPics.
@@ -924,16 +927,24 @@ export function createWizard(host) {
     return false;
   }
 
-  function addLayer() {
-    const card = el('div', { className: 'dialog-card wz-picker' }, el('h2', { textContent: 'Add a layer', tabIndex: -1 }),
-      el('p', { textContent: 'Choose an effect to add it, or click its star to save it to Favorites.' }));
+  function pickLayer(button, layer) {
+    const comp = wz.comp;
+    const title = layer ? 'Change layer effect' : 'Add a layer';
+    const card = el('div', { className: 'dialog-card wz-picker' }, el('h2', { textContent: title, tabIndex: -1 }),
+      el('p', { textContent: layer ? 'Choose a new effect for this layer.' : 'Choose an effect to add it, or click its star to save it to Favorites.' }));
     const root = el('div', { className: 'dialog' }, card);
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-label', title);
     const tiles = [];
     let open = true, clock = 0;
-    const close = () => { open = false; root.remove(); document.removeEventListener('keydown', onKey); };
-    const where = (wz.comp.shape || 'cone') + ':' + host.coords().length;
+    const close = () => {
+      open = false;
+      root.remove();
+      document.removeEventListener('keydown', onKey);
+      button.focus({ preventScroll: true });
+    };
+    const where = (comp.shape || 'cone') + ':' + host.coords().length;
     // The pictures play while the list is open, a dozen times a second.
     const play = (now) => {
       if (!open) { return; }
@@ -955,7 +966,7 @@ export function createWizard(host) {
           k.busy = true;
           try {
             const model = k.previewShape && Compose.model(k.previewShape);
-            const a = await drawOne({ name: '', shape: k.previewShape || wz.comp.shape, seconds: 6, base: '#000000', layers: [Compose.newLayer(k.id)] }, model);
+            const a = await drawOne({ name: '', shape: k.previewShape || comp.shape, seconds: 6, base: '#000000', layers: [Compose.newLayer(k.id)] }, model);
             k.t = host.previewOf(a, model?.coords, undefined, model);
             k.t.previewShape = k.previewShape;
             kindPics.set(k.cacheKey, k.t);
@@ -987,7 +998,7 @@ export function createWizard(host) {
     const empty = el('p', {role: 'status'});
     const sections = [];
     card.append(el('div', {className: 'wz-filters'}, search, favoriteFilter), results);
-    const offered = Compose.TYPES.filter((ty) => ty.id !== 'effect' && ty.id !== 'paint2d');
+    const offered = Compose.TYPES.filter((ty) => ty.id !== 'effect' && ty.id !== 'paint2d' && ty.id !== layer?.type);
     const flatGroups = [...new Set(offered.filter(ty => ty.previewShape).map(ty => ty.group))];
     const groups = flatGroups.slice();
     for (const ty of offered) { if (!groups.includes(ty.group)) { groups.push(ty.group); } }
@@ -1049,14 +1060,9 @@ export function createWizard(host) {
         tiles.push(item);
         items.push(item);
         b.addEventListener('click', () => {
-          const L = Compose.newLayer(ty.id);
-          if (wz.comp.room && ty.previewShape) { L.per = true; }
           close();
-          if (!fits(wz.comp.layers.concat(L))) { return; }
-          wz.comp.layers.push(L);
-          wz.sel = wz.comp.layers.length - 1;
-          drawTimeline(); drawInspector(); changed(true);
-          if (ty.id === 'outline-line') { wz.fitUI?.open(undefined, 'path'); }
+          if (wz.comp !== comp || (layer && !comp.layers.includes(layer))) { return; }
+          chooseLayer(ty, layer);
         });
         grid.append(tile);
       }
@@ -1098,6 +1104,32 @@ export function createWizard(host) {
     search.focus();
     requestAnimationFrame(play);
     filter();
+  }
+
+  function chooseLayer(ty, previous) {
+    const comp = wz.comp, next = Compose.newLayer(ty.id);
+    const index = previous ? comp.layers.indexOf(previous) : comp.layers.length;
+    if (previous) {
+      for (const key of ['start', 'end', 'fade', 'opacity', 'blend', 'hidden', 'per', 'gap']) {
+        if (previous[key] !== undefined) { next[key] = previous[key]; }
+      }
+      const target = { ...previous, type: ty.id };
+      if (Compose.type(previous.type).previewShape !== ty.previewShape) {
+        delete target.fit;
+        delete target.fits;
+      }
+      targeting(target, next);
+    } else if (comp.room && ty.previewShape) { next.per = true; }
+
+    const layers = comp.layers.slice();
+    layers[index] = next;
+    if (!fits(layers)) { return; }
+    if (previous) { remember(); }
+    comp.layers = layers;
+    wz.sel = index;
+    drawTimeline(); drawInspector(); changed(true);
+    if (previous) { $('#wz-inspector .wz-change-effect')?.focus({ preventScroll: true }); }
+    if (ty.id === 'outline-line') { wz.fitUI?.open(undefined, 'path'); }
   }
 
   // ---------- the bar along the top ----------
@@ -1204,8 +1236,16 @@ export function createWizard(host) {
     }
   }
 
-  // Load scene lists saved arrangements and the current Scene Builder arrangement.
-  // A selection uses all its lights at their saved positions for the effect.
+  function sceneError(message = 'The scene could not be loaded.') {
+    if (wz.comp) { setStatus(message, 'error'); }
+    else {
+      const note = $('#wz-import-note');
+      note.textContent = message;
+      note.className = 'bad';
+    }
+  }
+
+  // Use the selected arrangement's lights and positions for the effect.
   // A saved arrangement also becomes active in the Scene Builder.
   async function loadScene(name) {
     const current = startLoad();
@@ -1215,41 +1255,52 @@ export function createWizard(host) {
         const res = await fetch('api/builder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ load: name }) });
         if (!res.ok) { throw new Error(await res.text()); }
       } catch (err) {
-        if (current()) { setStatus('That scene could not be loaded: ' + (err.message || 'the server did not answer.'), 'error'); }
+        if (current()) { sceneError('That scene could not be loaded: ' + (err.message || 'the server did not answer.')); }
         return;
       }
       host.rearranged();                                  // effects made for the whole scene are drawn again for it
       if (!current()) { return; }
     }
-    if (!wz.comp) { beginRoom(); return; }                // from the wizard's first page: a new effect on that scene
-    const was = !!wz.comp.room;
-    let room = null;
-    if (!was && wz.comp.layers.some(L => L.leds)) {
-      try { room = await loadRoom(); } catch (err) {
-        if (current()) { setStatus('Your scene could not be loaded. Try again in a moment.', 'error'); }
-        return;
-      }
-      if (!current()) { return; }
-      if (!room.count) { setStatus('No lights are set up yet, so there is no scene to draw on.', 'error'); return; }
-      switchDrawingScope(true, room);
+    let room;
+    try {
+      room = await loadRoom();
+      if (!room.count) { throw new Error('This scene has no lights to preview.'); }
+    } catch (err) {
+      if (current()) { sceneError(err.message); }
+      return;
     }
-    discardPreview();
-    wz.comp.room = true;
-    wz.room = room;
-    fillBar(); drawTimeline(); drawInspector(); changed(!was); render();
+    if (!current()) { return; }
+    if (!wz.comp) {
+      beginRoom(room);
+    } else {
+      const was = !!wz.comp.room;
+      if (!was && wz.comp.layers.some(L => L.leds)) { switchDrawingScope(true, room); }
+      discardPreview();
+      wz.comp.room = true;
+      wz.room = room;
+      fillBar(); drawTimeline(); drawInspector(); changed(!was); render();
+    }
+    setStatus(name ? `Loaded "${name}".` : 'Loaded the current scene.', 'good');
   }
 
   async function sceneMenu(button) {
     const pop = barMenu(button, 'scene', 'Load scene');
     if (!pop) { return; }
     const comp = wz.comp, job = loadJob;
-    let built = null;
-    try { built = await (await fetch('api/builder')).json(); } catch (err) { built = null; }
-    if (!comp || comp !== wz.comp || job !== loadJob) { return; }
-    const use = loadScene;
-    const kept = built && Array.isArray(built.saved) ? built.saved : [];
-    pop.row('Current scene', !!wz.comp.room && !(built && built.current), () => use(''));
-    for (const name of kept) { pop.row(name, !!wz.comp.room && built.current === name, () => use(name)); }
+    const current = () => comp && comp === wz.comp && job === loadJob;
+    let built;
+    try {
+      const res = await fetch('api/builder');
+      if (!res.ok) { throw new Error(); }
+      built = await res.json();
+      if (!Array.isArray(built?.saved)) { throw new Error(); }
+    } catch {
+      if (current()) { setStatus('Could not read saved scenes. Try again.', 'error'); }
+      return;
+    }
+    if (!current()) { return; }
+    pop.row('Current scene', !!comp.room && !built.current, () => loadScene(''));
+    for (const name of built.saved) { pop.row(name, !!comp.room && built.current === name, () => loadScene(name)); }
     pop.place();
   }
 
@@ -1350,9 +1401,9 @@ export function createWizard(host) {
   // ---------- starting ----------
 
 
-  const beginRoom = () => begin({ name: '', shape: 'cone', seconds: 12, base: '#000000', layers: [], room: true }, null, []);
+  const beginRoom = (room) => begin({ name: '', shape: 'cone', seconds: 12, base: '#000000', layers: [], room: true }, null, [], room);
 
-  function begin(comp, entry, cats) {
+  function begin(comp, entry, cats, room = null) {
     const unsupported = comp.layers.findIndex(L => !L || !L.type || Compose.type(L.type)?.id !== L.type);
     if (unsupported >= 0) {
       tell('This version cannot edit layer ' + (unsupported + 1) + '. The effect was left unchanged.');
@@ -1371,7 +1422,7 @@ export function createWizard(host) {
       targeting(L, L);
       if (L.per) { L.per = true; L.gap = Math.max(0, Math.min(0.5, Number(L.gap) || 0)); } else { delete L.per; delete L.gap; }
     }
-    wz.room = null; wz.live = null;
+    wz.room = room; wz.live = null;
     wz.entry = entry || null;
     wz.cats = (cats || []).slice();
     wz.clean = json();
@@ -1619,7 +1670,7 @@ export function createWizard(host) {
     wz.bound = true;
     $('#wz-shape').addEventListener('click', (e) => shapeMenu(e.currentTarget));
     $('#wz-scene').addEventListener('click', (e) => sceneMenu(e.currentTarget));
-    $('#wz-room').addEventListener('click', beginRoom);
+    $('#wz-room').addEventListener('click', () => beginRoom());
     $('#wz-draw-start').addEventListener('click', () => {
       begin({name: '', shape: 'wall', seconds: 12, base: '#000000', layers: []}, null, []);
       drawing();
@@ -1641,7 +1692,7 @@ export function createWizard(host) {
       wz.rotate = $('#wz-rotate').checked;
       if (wz.viewer) { wz.viewer.setOption('autoRotate', wz.rotate); }
     });
-    $('#wz-add').addEventListener('click', addLayer);
+    $('#wz-add').addEventListener('click', (e) => pickLayer(e.currentTarget));
     $('#wz-dup').addEventListener('click', () => { if (wz.comp.layers[wz.sel]) { copyLayer(wz.sel); } });
     $('#wz-cat').addEventListener('click', (e) => catMenu(e.currentTarget));
 

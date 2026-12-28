@@ -116,6 +116,12 @@ Open the Studio address on a computer on the same network. The installer shows t
 - **Map lights with a phone.** Connect the phone to your home Wi-Fi network. Open the secure Remote on port 8443 to give the browser access to the camera. Before you accept the self-signed certificate, make sure that the address is correct for your server. In the Remote, open **Settings → Map lights**.
 - **Control access.** To set a Remote PIN, open **Mobile view**. To set a PIN for preset deletion, use **Preset Protection**.
 
+### Bulk import and export
+
+Open **Advanced → Bulk import and export** in Studio. **Export ZIP** includes all objects by default. Use **Object types** and **Name contains** to narrow either operation. The name filter matches partial names regardless of case. For maps, Remote settings, and schedules, you can also search by the owning scene’s name.
+
+**Import ZIP** queues the matching objects. Restart LED Studio to apply them, then reopen Studio. The import merges by object identity, such as a scene or playlist ID. Include the owning scenes when moving maps, Remote settings, schedules, or published recordings to another installation. Exported settings cover the server, Remote, Scene Builder, and device setup. PINs, accepted-device sessions, Hue pairing keys, and browser-local preferences stay on the installation where they were set.
+
 ## Troubleshooting
 
 Open **Advanced**. Select **Download report**. If Studio does not open, see the location of the `logs` folder in the installation guide. Include the version, controller model, and signs of the fault in the [problem report](https://github.com/Kloozek09/LED-Studio/issues/new). Remove personal and network data before you post a report in public.
@@ -123,6 +129,8 @@ Open **Advanced**. Select **Download report**. If Studio does not open, see the 
 <p><img src="docs/beta8/report.png" alt="Download report on the Advanced page in LED Studio" width="45%"></p>
 
 To use a domain name, VPN name, or proxy, add the name under **Advanced → Other names this server is opened by**. You can also use `--hosts that.name` or set `LED_STUDIO_HOSTS`.
+
+If previewing or publishing effects through a reverse proxy returns HTTP 413, raise the request body limit on the Studio route to 72 MiB. Preview uploads can contain up to 64 MiB of frames, and publishing also sends effect metadata. For Kubernetes ingress-nginx, set `nginx.ingress.kubernetes.io/proxy-body-size: "72m"` on the Ingress that serves Studio. [Ingress-NGINX upload limit documentation](https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/#custom-max-body-size)
 
 ## License
 

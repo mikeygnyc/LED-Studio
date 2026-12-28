@@ -5347,7 +5347,6 @@ def describe_twinkly(ip, test_pro):
         info["compatibilityMode"] = mode
     except (ControllerError, ValueError, TypeError):
         pass
-    print(info)
     return info
 
 

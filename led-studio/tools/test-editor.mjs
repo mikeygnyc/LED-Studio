@@ -77,9 +77,11 @@ let whichOne;
 const noop=()=>{};
 function el(tag,attrs,...children) {
   return Object.assign({
-    children,firstElementChild:children[0],focus:noop,remove:noop,classList:{toggle:noop},style:{setProperty:noop},dataset:{},
+    children,firstElementChild:children[0],value:'',focus:noop,remove:noop,classList:{add:noop,toggle:noop},style:{setProperty:noop},dataset:{},
     setAttribute(key,value){if (key==='aria-label' && value==='Which one') { whichOne=this; }},
-    append:noop,querySelectorAll:()=>[],getContext:()=>new Proxy({},{get:()=>()=>true}),
+    append(...nodes){children.push(...nodes);},
+    querySelector(selector){return children.find(child=>child?.className===selector.slice(1));},
+    querySelectorAll:()=>[],getContext:()=>new Proxy({},{get:()=>()=>true}),
     addEventListener(event,listener){this[event]=listener;}
   },attrs);
 }
@@ -317,6 +319,55 @@ assert.notEqual(beforeMove.message.coords[9],workerJob.message.coords[9]);
 assert.equal(workerJob.message.coords[9],(await loadRoom()).coords[9]);
 host.showing=()=>false;
 
+// Changing the selected layer uses the picker and keeps the layer in place.
+{
+  let dialog;
+  document.body.append=root=>{dialog=root;};
+  document.removeEventListener=noop;
+  globalThis.requestAnimationFrame=noop;
+  $('#wz-view').parentElement={append:noop};
+  const target={
+    ...Compose.newLayer('rainbow'), start:0.2, end:0.8, fade:0.1, opacity:0.45,
+    blend:'add', hidden:true, only:['strip'], per:true, gap:0.2,
+    leds:[{id:'strip',n:3,runs:[[2,2]]}]
+  };
+  target.p.speed=9;
+  await wizard.open(entry,{...comp,layers:[Compose.newLayer('sparkle'),target]});
+  const original=structuredClone(wizard.hold().comp.layers);
+  const change=()=>$('#wz-inspector').children.findLast(node=>node.className==='wz-what')
+    .children.find(node=>node.textContent==='Change effect').click();
+  change();
+  assert.equal(dialog.firstElementChild.children[0].textContent,'Change layer effect');
+  dialog.firstElementChild.children.at(-1).firstElementChild.click();
+  assert.equal(wizard.dirty(),false);
+  change();
+  const tile=name=>dialog.firstElementChild.querySelector('.wz-results').children
+    .filter(node=>node.className==='wz-kinds').flatMap(grid=>grid.children)
+    .find(node=>node.firstElementChild.children[1].firstElementChild.textContent===name);
+  assert.equal(tile('Rainbow'),undefined);
+  tile('Solid color').firstElementChild.click();
+  const next=structuredClone(wizard.hold().comp.layers);
+  assert.equal(next.length,2);
+  assert.deepEqual(next[0],original[0]);
+  const {type,colors,p,...placement}=original[1];
+  assert.deepEqual(next[1],{...structuredClone(Compose.newLayer('solid')),...placement});
+  assert.equal(wizard.dirty(),true);
+  assert.deepEqual(JSON.parse(kept.get('led-wizard-draft')).comp.layers,next);
+  assert.equal($('#wz-rows').children.at(-1).children[1].firstElementChild.children[1].textContent,'Solid color');
+  assert.equal($('#wz-inspector').children.findLast(node=>node.className==='wz-what').firstElementChild.textContent,'Solid color');
+  $('#wz-undo').click();
+  assert.deepEqual(wizard.hold().comp.layers,original);
+  $('#wz-redo').click();
+  assert.deepEqual(wizard.hold().comp.layers,next);
+  assert.equal(compositionOf(workerJob.message.script).layers[1].type,'solid');
+  $('#wz-add').click({currentTarget:$('#wz-add')});
+  assert.equal(dialog.firstElementChild.children[0].textContent,'Add a layer');
+  tile('Rainbow').firstElementChild.click();
+  const layers=structuredClone(wizard.hold().comp.layers);
+  assert.deepEqual(layers.slice(0,2),next);
+  assert.deepEqual(layers[2],structuredClone(Compose.newLayer('rainbow')));
+}
+
 let exported;
 URL.createObjectURL=blob=>{exported=blob;return 'blob:effect';};
 document.body.append=a=>{a.click=noop; a.remove=noop;};
@@ -392,10 +443,40 @@ for (const phase of ['read','post']) {
   assert.equal(wizard.hold().comp.room,undefined);
   assert.equal(workerJob,preview);
 }
-globalThis.fetch=async path=>path==='api/builder' ? {ok:true,json:async()=>({})} : roomFetch(path);
+globalThis.fetch=async (path,options)=>{
+  if (path!=='api/builder') { return roomFetch(path); }
+  if (options) {
+    assert.deepEqual(JSON.parse(options.body),{load:'Yard'});
+    delete listed.builder.objects.wall;
+  }
+  return {ok:true,json:async()=>({})};
+};
 await wizard.loadScene('Yard');
 assert.equal(wizard.hold().comp.room,true);
 assert.equal(wizard.dirty(),true);
+assert.equal(workerJob.message.parts.length,2);
+assert.equal(workerJob.message.coords[9],room.coords[9]);
+assert.equal($('#wz-status').textContent,'Loaded "Yard".');
+
+await wizard.open(entry,comp);
+const previousPreview=workerJob;
+globalThis.fetch=async path=>{
+  assert.equal(path,'api/room');
+  return {ok:false};
+};
+await wizard.loadScene('');
+assert.equal(wizard.hold().comp.room,undefined);
+assert.equal(workerJob,previousPreview);
+assert.equal($('#wz-status').className,'error');
+assert.match($('#wz-status').textContent,/Could not read the whole scene/);
+await $('#wz-scene').click({currentTarget:$('#wz-scene')});
+assert.equal($('#wz-status').textContent,'Could not read saved scenes. Try again.');
+
+globalThis.fetch=roomFetch;
+await wizard.loadScene('');
+assert.equal(wizard.hold().comp.room,true);
+assert.equal(workerJob.message.parts.length,2);
+assert.equal($('#wz-status').textContent,'Loaded the current scene.');
 // For an imported nested layer the slow request may be an automatic refresh
 // or an earlier selection. Neither may replace a later choice or its script.
 {

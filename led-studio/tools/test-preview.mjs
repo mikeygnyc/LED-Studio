@@ -8,7 +8,7 @@ const section = (from, to) => source.slice(source.indexOf(from), source.indexOf(
 const ui = { page: 'wizard' }, state = { sceneId: 'front', layout: { revision: 'one' }, anim: { data: 'tool' } };
 const calls = [], noop = () => {}, controls = { classList: { toggle: noop } };
 const animation = data => ({ fps: 12, mapMark: 'one', data });
-let live = animation('initial'), timer, beat, hold;
+let live = animation('initial'), timer, beat, hold, previewResponse;
 const page = {
   ui, state, crypto, $: () => controls,
   wizard: { liveAnim: () => live, shown: noop }, document: { querySelectorAll: () => [] },
@@ -18,6 +18,7 @@ const page = {
   async fetch(path, {headers, body, keepalive}) {
     calls.push({path, headers, body, keepalive});
     if (hold && path.includes('preview?')) { await hold; }
+    if (previewResponse && path.includes('preview?')) { return previewResponse; }
     return {ok:true, text: async () => JSON.stringify({running:true, controllers:1})};
   }
 };
@@ -77,4 +78,16 @@ finish();
 await pending;
 assert.equal(api.tree.session.sent.data, 'new tool');
 assert.equal(timer, null);
-console.log('Preview page changes, map revisions, delayed sends, edits and restarts passed.');
+await api.stopTreePreview();
+
+// A proxy can reject the upload before Safari can read the response body.
+previewResponse = {
+  ok: false, status: 413,
+  text: async () => { throw new TypeError('Load failed'); }
+};
+await api.startTreePreview();
+assert.match(controls.textContent, /upload limit \(HTTP 413\)/);
+assert.equal(api.tree.previewing, false);
+assert.equal(beat, null);
+assert.equal(calls.at(-1).path, 'api/tree/stop');
+console.log('Preview page changes, map revisions, delayed sends, edits, restarts and oversized uploads passed.');

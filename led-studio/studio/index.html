@@ -493,6 +493,33 @@
           </div>
 
           <div class="set-card">
+            <h2>Bulk import and export</h2>
+            <p>Download a ZIP of your Studio objects or import one. Imports replace matching objects and keep the rest. Restart LED Studio to apply an import.</p>
+            <details id="bulk-types">
+              <summary>Object types · <span id="bulk-type-summary">All</span></summary>
+              <div class="bulk-types" role="group" aria-label="Object types">
+                <label><input type="checkbox" value="setting"> Settings</label>
+                <label><input type="checkbox" value="effect"> Effects</label>
+                <label><input type="checkbox" value="map"> Maps</label>
+                <label><input type="checkbox" value="scene"> Scenes and device setup</label>
+                <label><input type="checkbox" value="playlist"> Playlists</label>
+                <label><input type="checkbox" value="schedule"> Schedules</label>
+                <label><input type="checkbox" value="category"> Categories</label>
+                <label><input type="checkbox" value="arrangement"> Arrangements</label>
+              </div>
+            </details>
+            <label class="set-label" for="bulk-name">Name contains</label>
+            <div class="set-row"><input id="bulk-name" maxlength="120" placeholder="Any name" type="search"></div>
+            <input id="bulk-file" type="file" accept=".zip,application/zip" hidden>
+            <div class="set-row addr">
+              <a id="bulk-export" href="api/bulk-transfer?download=1" download>Export ZIP</a>
+              <button id="bulk-import" type="button">Import ZIP</button>
+              <button id="bulk-cancel" type="button" hidden>Cancel queued import</button>
+            </div>
+            <p class="note" id="bulk-note" role="status"></p>
+          </div>
+
+          <div class="set-card">
             <h2>Problem report</h2>
             <p>If something is not working, download a report and send it to whoever is helping you. It lists your lights and what the server has been doing lately, errors included. It holds no PINs or passwords, but it does name your lights and their local IP addresses on your home network.</p>
             <div class="set-row">

@@ -42,20 +42,28 @@ import http.client
 import ipaddress
 import importlib.util
 import json
-import logbook
+import math
 import os
 import platform
 import re
 import secrets
+import shutil
+import signal
 import socket
 import sys
-import signal
+import tempfile
 import threading
 import time
 import traceback
 import urllib.parse
+import zipfile
+import zlib
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import bulk_transfer
+import logbook
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -149,7 +157,7 @@ def write_json(path, value):
 
 # Scene registry
 
-def scene_files(sid):
+def scene_files(sid, *, create=True):
     """Return the controller, map, and data paths for a scene.
     The first scene ("main") uses the server folder for compatibility.
     Other scenes use individual folders.
@@ -157,7 +165,8 @@ def scene_files(sid):
     if sid == "main":
         return MAIN_CONFIG, MAIN_LAYOUT, MAIN_DATA
     home = os.path.join(MAIN_DATA, "scenes", sid)
-    os.makedirs(home, exist_ok=True)
+    if create:
+        os.makedirs(home, exist_ok=True)
     return os.path.join(home, "config.json"), os.path.join(home, "layout.json"), home
 
 
@@ -456,8 +465,8 @@ def builder_unsaved(scene, objects, out, bends):
     if scene is None:
         return bool(objects or out or bends)
     places = scene.get("objects") if isinstance(scene.get("objects"), dict) else {}
-    for sid, value in places.items():
-        if scene_named(sid) and tidy_place(value) is not None and objects.get(sid) != tidy_place(value):
+    for sid in builder_scene_ids(scene):
+        if objects.get(sid) != tidy_place(places.get(sid)):
             return True
     was_out = scene.get("out") if isinstance(scene.get("out"), list) else []
     return sorted(s for s in was_out if isinstance(s, str) and scene_named(s)) != sorted(out) or builder_bends(scene) != bends
@@ -478,6 +487,12 @@ def builder_name(value):
     return name or None
 
 
+def builder_scene_ids(saved):
+    # Old saves did not record membership. Missing placements in them use the defaults.
+    ids = saved.get("scenes")
+    return {s["id"] for s in SCENES if not isinstance(ids, list) or s["id"] in ids}
+
+
 def builder_action(body):
     """Save, load, or delete a named arrangement.
     Return None for an unrelated request. Return an error or an empty string for a supported request.
@@ -494,7 +509,8 @@ def builder_action(body):
         if asked[0] == "keep":
             if name not in kept and len(kept) >= MOST_KEPT:
                 return "That is as many scenes as can be kept. Delete one first."
-            kept[name] = {"objects": now["objects"], "out": now["out"], "bends": now["bends"]}
+            kept[name] = {"objects": now["objects"], "out": now["out"], "bends": now["bends"],
+                          "scenes": [s["id"] for s in SCENES]}
             saved["current"] = name
         elif name not in kept:
             return "There is no saved scene of that name."
@@ -503,10 +519,11 @@ def builder_action(body):
         else:
             # Keep positions of lights added after the save. Omit removed lights.
             places = kept[name].get("objects") if isinstance(kept[name].get("objects"), dict) else {}
-            objects = dict(now["objects"])
-            for sid, value in places.items():
-                place = tidy_place(value)
-                if place and scene_named(sid):
+            members = builder_scene_ids(kept[name])
+            objects = {sid: place for sid, place in now["objects"].items() if sid not in members}
+            for sid in members:
+                place = tidy_place(places.get(sid))
+                if place:
                     objects[sid] = place
             out = kept[name].get("out") if isinstance(kept[name].get("out"), list) else []
             saved["objects"], saved["out"], saved["current"] = objects, sorted(s for s in out if scene_named(s)), name
@@ -2188,6 +2205,415 @@ def change_ports(body):
 
 # HTTP request handlers
 
+# Bulk transfers use a separate archive from the single-scene Remote backup.
+BULK_PENDING = os.path.join(MAIN_DATA, "bulk-import.zip")
+BULK_STATUS = os.path.join(MAIN_DATA, "bulk-import-result.json")
+BULK_LOCK = threading.Lock()
+BULK_EFFECT = re.compile(r"[A-Za-z0-9 _\-()']{1,60}")
+BULK_DESIGN = re.compile(r"[0-9A-Fa-f-]{8,40}")
+BULK_MAPS = {"active": "Active map", "original": "Original map",
+             "controller": "Controller map", "studio": "Studio map"}
+BULK_SERVER_KEYS = ("ports", "hosts", "detail")
+BULK_REMOTE_KEYS = ("level", "speed", "transition", "hidden", "favorites", "playlist", "library")
+BULK_BUILDER_KEYS = ("objects", "bends", "out", "grid", "snap", "current")
+BULK_DEVICE_KEYS = ("name", "ip", "leds", "kind", "channels", "sku", "frame", "bytes", "emptyVerify",
+                    "gen1", "playbackFps", "rt_version", "spacing", "uid", "binding", "hardware", "excluded")
+BULK_ERRORS = (ValueError, TypeError, KeyError, OverflowError, RecursionError, zipfile.BadZipFile,
+               NotImplementedError, RuntimeError, EOFError, zlib.error)
+
+
+def bulk_fields(value, keys):
+    return {key: value[key] for key in keys if key in value}
+
+
+def bulk_config(config):
+    return dict(bulk_fields(config, ("port",)), controllers=[
+        bulk_fields(device, BULK_DEVICE_KEYS) for device in config.get("controllers", [])])
+
+
+def bulk_row(kind, name, value=None, **identity):
+    return {"type": kind, "name": name, "data": value, **identity}
+
+
+def bulk_map_path(layout, which):
+    names = {"original": "layout-original.json", "controller": "map-controller.json", "studio": "map-studio.json"}
+    return layout if which == "active" else os.path.join(os.path.dirname(os.path.abspath(layout)), "layout-backups", names[which])
+
+
+def bulk_effect_files(home, uid):
+    return {role: os.path.join(home, folder, uid + ext) for role, folder, ext in (
+        ("frames", "library", ".bin"), ("script", "library", ".js"),
+        ("settings", "library", ".settings"), ("preview", "previews", ".json"))}
+
+
+def bulk_objects(types):
+    if "setting" in types:
+        stored = settings()
+        yield bulk_row("setting", "Server settings", {key: stored.get(key) for key in BULK_SERVER_KEYS}, id="server"), {}
+    if {"setting", "arrangement"} & types:
+        room = installed_data(BUILDER) or {}
+        if "setting" in types:
+            yield bulk_row("setting", "Scene Builder settings",
+                           bulk_fields(room, BULK_BUILDER_KEYS), id="builder"), {}
+        if "arrangement" in types:
+            for name, value in builder_kept(room).items():
+                yield bulk_row("arrangement", name, value), {}
+    if "category" in types:
+        data = categories()
+        for name in data["categories"]:
+            yield bulk_row("category", name, [effect for effect, names in data["effects"].items() if name in names]), {}
+    if "playlist" in types:
+        for row in playlists():
+            yield bulk_row("playlist", row["name"], row, id=row["id"]), {}
+    if "effect" in types:
+        engine = SCENES[0]["engine"]
+        deleted = {name.casefold() for name in engine.deleted_effects()}
+        for path in sorted(Path(engine.MY_EFFECTS).glob("*.js")):
+            if BULK_EFFECT.fullmatch(path.stem) and path.stem.casefold() not in deleted:
+                yield bulk_row("effect", path.stem, id=path.stem), {"source": path}
+
+
+def bulk_scene_objects(scene, types):
+    sid, name, engine = scene["id"], scene["name"], scene["engine"]
+    if "scene" in types:
+        config = bulk_config(installed_data(engine.CONFIG_PATH) or {})
+        yield bulk_row("scene", name, {"config": config, "group": SYNC.get(sid)}, scene=sid), {}
+    if "setting" in types:
+        value = bulk_fields(installed_data(engine.MEMORY) or {}, BULK_REMOTE_KEYS)
+        yield bulk_row("setting", name + " Remote settings", value, id="remote", scene=sid), {}
+    if "schedule" in types:
+        yield bulk_row("schedule", name + " schedule", engine.saved_schedule(), scene=sid), {}
+    if "map" in types:
+        for which, label in BULK_MAPS.items():
+            value = installed_data(bulk_map_path(engine.LAYOUT, which))
+            if value is not None:
+                yield bulk_row("map", name + " · " + label, value, id=which, scene=sid), {}
+    if "effect" not in types:
+        return
+    map_mark = engine.map_mark()
+    legacy_marks = engine.legacy_map_marks(map_mark)
+    for path in sorted(Path(engine.LIBRARY).glob("*.json")):
+        if not BULK_DESIGN.fullmatch(path.stem):
+            continue
+        meta = installed_data(path)
+        if meta is None or meta.get("id") != path.stem or not isinstance(meta.get("name"), str):
+            raise RecoveryError(path)
+        files = {role: file for role, file in bulk_effect_files(engine.DATA, path.stem).items() if os.path.isfile(file)}
+        if meta.get("sourceOnly") is True or "frames" not in files:
+            if "script" not in files:
+                continue
+            files.pop("frames", None)
+            meta.update(sourceOnly=True, members=[])
+        elif "members" not in meta:
+            engine.bind_legacy(meta, legacy_marks, map_mark)
+        yield bulk_row("effect", meta["name"], meta, id=path.stem, scene=sid), files
+
+
+def bulk_snapshot(output, filters):
+    types = set(filters[0] or bulk_transfer.TYPES)
+    with tempfile.TemporaryDirectory(dir=MAIN_DATA) as folder:
+        objects = []
+
+        def keep(rows):
+            for row, files in rows:
+                if not bulk_transfer.matches(row, filters):
+                    continue
+                staged = {}
+                for role, source in files.items():
+                    dest = os.path.join(folder, "%d-%s" % (len(objects), role))
+                    if role == "frames":
+                        try:                      # Published recordings are atomically replaced.
+                            os.link(source, dest)
+                            staged[role] = dest
+                            continue
+                        except OSError:
+                            pass
+                    shutil.copyfile(source, dest)
+                    staged[role] = dest
+                objects.append((row, staged))
+
+        with SETUP_LOCK, EFFECTS_LOCK:
+            with LOCK:
+                keep(bulk_objects(types))
+            for scene in SCENES:
+                engine = scene["engine"]
+                with engine.MAPS_LOCK, engine.DESIGN_LOCK, engine.ACTION, engine.SHAPE_LOCK, engine.MEMORY_LOCK:
+                    keep(bulk_scene_objects(scene, types))
+        bulk_transfer.write_archive(output, objects)
+
+
+def bulk_replace_fields(destination, source, keys):
+    for key in keys:
+        destination.pop(key, None)
+    destination.update(bulk_fields(source, keys))
+
+
+def bulk_check(ok, label):
+    if not ok:
+        raise ValueError("Invalid " + label + " in the bulk archive.")
+
+
+def bulk_device_address(address):
+    ip, marker, area = address.partition("#")
+    parsed = ipaddress.ip_address(ip)
+    return (parsed.version == 4 and parsed.is_private and not parsed.is_unspecified and not parsed.is_multicast
+            and (not marker or BULK_DESIGN.fullmatch(area)))
+
+
+def bulk_validate_map(value):
+    bulk_check(isinstance(value, dict), "map")
+    count, coords, devices = value.get("ledCount"), value.get("coords"), value.get("devices")
+    bulk_check(type(count) is int and 0 <= count <= 80000 and isinstance(coords, list) and len(coords) == 3 * count
+               and all(type(v) in (int, float) and math.isfinite(v) for v in coords)
+               and isinstance(devices, list) and len(devices) <= 16, "map")
+    offset = 0
+    for device in devices:
+        bulk_check(isinstance(device, dict) and isinstance(device.get("name"), str)
+                   and type(device.get("leds")) is int and device["leds"] > 0
+                   and device.get("offset") == offset, "map device")
+        offset += device["leds"]
+    bulk_check(offset == count, "map device count")
+
+
+def bulk_install_plan(archive, objects):
+    """Build one merge against the current data without changing any file."""
+    registry = installed_data(REGISTRY)
+    if registry is None:
+        old = installed_data(os.path.join(MAIN_DATA, "remote-state.json")) or {}
+        registry = {"scenes": [{"id": "main", "name": str(old.get("title") or "My lights").strip()[:40]}], "sync": {}}
+    scenes = {row["id"]: row for row in registry["scenes"]}
+    sync = registry.get("sync", {})
+    if isinstance(sync, list):
+        sync = dict.fromkeys(sync, 1)
+    updates, configs, touched, source_names = {}, {}, set(), set()
+    imported_scenes = []
+    for row, _ in objects:
+        if row["type"] == "scene":
+            sid = row.get("scene")
+            bulk_check(isinstance(sid, str) and SCENE_ID.fullmatch(sid) and len(row["name"]) <= 40
+                       and sid not in configs, "scene")
+            value = row["data"]
+            bulk_check(isinstance(value, dict) and isinstance(value.get("config"), dict)
+                       and isinstance(value["config"].get("controllers"), list)
+                       and all(isinstance(device, dict) for device in value["config"]["controllers"]), "scene configuration")
+            config = bulk_config(value["config"])
+            devices = config["controllers"]
+            bulk_check(len(devices) <= 16 and all(
+                isinstance(d.get("ip"), str) and bulk_device_address(d["ip"])
+                and isinstance(d.get("name"), str) and type(d.get("leds")) is int and 1 <= d["leds"] <= 5000
+                for d in devices), "device configuration")
+            group = value.get("group")
+            bulk_check(group is None or type(group) is int and 1 <= group <= 9, "sync group")
+            scenes[sid] = {"id": sid, "name": row["name"]}
+            if group is None:
+                sync.pop(sid, None)
+            else:
+                sync[sid] = group
+            configs[sid] = config
+            imported_scenes.append(sid)
+    if configs:
+        owners = set()
+        for sid in scenes:
+            path, _, _ = scene_files(sid, create=False)
+            config = configs[sid] if sid in configs else installed_data(path) or {}
+            for device in config.get("controllers", []):
+                ip = device["ip"]
+                if ip in owners:
+                    raise ValueError("A device would belong to more than one scene. Resolve the duplicate setup before importing.")
+                owners.add(ip)
+        ordered = list(dict.fromkeys([*imported_scenes, *scenes]))
+        updates[REGISTRY] = {"scenes": [scenes[sid] for sid in ordered], "sync": sync}
+
+    def edit(path, initial=None):
+        if path not in updates:
+            updates[path] = installed_data(path)
+            if updates[path] is None:
+                updates[path] = {} if initial is None else initial
+        return updates[path]
+
+    files_to_install = {}
+    skipped = 0
+    effects = os.path.join(HERE, "studio", "my-effects")
+    for row, files in objects:
+        kind, name, value, sid, identity = (
+            row["type"], row["name"], row["data"], row.get("scene"), row.get("id"))
+        bulk_check(sid is None or isinstance(sid, str) and SCENE_ID.fullmatch(sid), "scene identifier")
+        bulk_check(identity is None or isinstance(identity, str), "object identifier")
+        key = (kind, sid, identity if identity is not None else name.casefold() if sid is None else None)
+        bulk_check(key not in touched and (kind == "effect" or not files), "duplicate object or attachment")
+        touched.add(key)
+        if sid is not None and sid not in scenes:
+            if kind == "effect":
+                skipped += 1
+                continue
+            raise ValueError('“%s” needs its scene. Include that scene in the archive and import selection.' % name)
+        if sid:
+            config, layout, home = scene_files(sid, create=False)
+            memory = os.path.join(home, "remote-state.json")
+        if kind == "scene":
+            updates[config] = configs[sid]
+        elif kind == "map":
+            bulk_check(sid and identity in BULK_MAPS, "map identifier")
+            bulk_validate_map(value)
+            updates[bulk_map_path(layout, identity)] = value
+        elif kind == "setting":
+            bulk_check(isinstance(value, dict), "settings")
+            if sid and identity == "remote":
+                for field in ("hidden", "favorites"):
+                    bulk_check(field not in value or isinstance(value[field], list)
+                               and all(isinstance(item, str) for item in value[field]), "Remote settings")
+                playlist = value.get("playlist")
+                bulk_check(playlist is None or isinstance(playlist, dict) and isinstance(playlist.get("ids", []), list),
+                           "Remote playlist settings")
+                bulk_check(value.get("library") is None or isinstance(value["library"], str)
+                           and BULK_DESIGN.fullmatch(value["library"]), "last Remote effect")
+                local = edit(memory, {"playing": False})
+                bulk_replace_fields(local, value, BULK_REMOTE_KEYS)
+            elif sid is None and identity == "server":
+                ports, hosts = value.get("ports"), value.get("hosts")
+                bulk_check(ports is None or isinstance(ports, dict) and all(valid_port(ports.get(k)) for k in ("remote", "studio")),
+                           "server ports")
+                bulk_check(hosts is None or isinstance(hosts, list) and len(hosts) <= 12 and all(
+                    isinstance(host, str) and re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*", host) for host in hosts), "server host names")
+                bulk_check(value.get("detail") is None or type(value["detail"]) is bool, "logging setting")
+                edit(SETTINGS, settings()).update(bulk_fields(value, BULK_SERVER_KEYS))
+            elif sid is None and identity == "builder":
+                bulk_check(isinstance(value.get("objects", {}), dict) and isinstance(value.get("bends", {}), dict)
+                           and isinstance(value.get("out", []), list)
+                           and all(isinstance(item, str) for item in value.get("out", [])), "Scene Builder settings")
+                bulk_replace_fields(edit(BUILDER), value, BULK_BUILDER_KEYS)
+            else:
+                bulk_check(False, "settings identifier")
+        elif kind == "schedule":
+            bulk_check(sid and isinstance(value, list) and len(value) <= 20 and all(
+                isinstance(timer, dict) and isinstance(timer.get("time"), str)
+                and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", timer["time"])
+                and timer.get("action") in ("on", "off") for timer in value), "schedule")
+            edit(memory)["schedule"] = value
+        elif kind == "arrangement":
+            bulk_check(sid is None and builder_name(name) == name and isinstance(value, dict), "arrangement")
+            kept = edit(BUILDER).setdefault("saved", {})
+            kept[name] = value
+            bulk_check(len(kept) <= MOST_KEPT, "number of arrangements")
+        elif kind == "playlist":
+            bulk_check(sid is None and identity and LIST_ID.fullmatch(identity) and isinstance(value, dict)
+                       and value.get("id") == identity and value.get("name") == name and len(name) <= 40
+                       and isinstance(value.get("effects"), list) and isinstance(value.get("ids"), list)
+                       and len(value["effects"]) == len(value["ids"]) <= 200
+                       and all(isinstance(v, str) and BULK_DESIGN.fullmatch(v) for v in value["ids"])
+                       and all(isinstance(v, str) and bool(v.strip()) and len(v) <= 60 for v in value["effects"]), "playlist")
+            kept = edit(PLAYLISTS, {"playlists": []})["playlists"]
+            index = next((i for i, item in enumerate(kept) if item["id"] == identity), len(kept))
+            kept[index:index + 1] = [value]
+            bulk_check(len(kept) <= 50, "number of playlists")
+        elif kind == "category":
+            bulk_check(sid is None and 0 < len(name) <= 24 and isinstance(value, list) and all(
+                isinstance(effect, str) and 0 < len(effect) <= 60 for effect in value), "category")
+            defaults = read_json(CATEGORY_DEFAULTS)
+            kept = edit(CATEGORIES, tidy_categories(defaults) or {"categories": [], "effects": {}})
+            for key, offered_names in (("seeded", offered(defaults)), ("seeded_categories", offered(defaults, "later_categories")),
+                                       ("retired", RETIRED_CATEGORIES)):
+                kept[key] = sorted(set(offered(kept, key)) | set(offered_names))
+            names, assignments = kept["categories"], kept.setdefault("effects", {})
+            current = next((n for n in names if n.casefold() == name.casefold()), None)
+            if current is None:
+                names.append(name)
+            for effect in list(assignments):
+                assignments[effect] = [n for n in assignments[effect] if n != current]
+                if not assignments[effect]:
+                    del assignments[effect]
+            for effect in value:
+                assignments.setdefault(effect, []).append(current or name)
+            bulk_check(len(names) <= 30, "number of categories")
+        elif sid is None:
+            bulk_check(identity == name and BULK_EFFECT.fullmatch(name) and files.keys() == {"source"}, "effect script")
+            bulk_check(bool(archive.read(files["source"]).decode("utf-8-sig").strip()), "effect script")
+            path = os.path.join(effects, name + ".js")
+            if not os.path.exists(path):
+                for earlier in Path(effects).glob("*.js"):
+                    if earlier.stem.casefold() == name.casefold():
+                        files_to_install[str(earlier)] = None
+            files_to_install[path] = files["source"]
+            source_names.add(name.casefold())
+        else:
+            bulk_check(identity and BULK_DESIGN.fullmatch(identity) and isinstance(value, dict)
+                       and value.get("id") == identity and value.get("name") == name and "source" not in files
+                       and type(value.get("frames")) is int and value["frames"] > 0
+                       and type(value.get("fps")) in (int, float) and 0 < value["fps"] <= 60, "effect recording")
+            frames = files.get("frames")
+            if frames:
+                bulk_check(not value.get("sourceOnly") and frames.file_size >= value["frames"] * 3
+                           and frames.file_size % value["frames"] == 0, "effect frames")
+            else:
+                bulk_check(value.get("sourceOnly") is True and value.get("members") == [] and "script" in files, "effect source")
+            for role, path in bulk_effect_files(home, identity).items():
+                files_to_install[path] = files.get(role)
+            updates[os.path.join(home, "library", identity + ".json")] = value
+    if source_names:
+        deleted = os.path.join(effects, ".deleted")
+        try:
+            names = Path(deleted).read_text(encoding="utf-8").splitlines(keepends=True)
+        except FileNotFoundError:
+            names = []
+        kept = [name for name in names if name.strip().casefold() not in source_names]
+        if kept != names:
+            files_to_install[deleted] = "".join(kept).encode()
+    result = {"objects": len(objects) - skipped, "skipped": skipped}
+    if not result["objects"]:
+        raise ValueError("No importable objects match the filters. Include the scenes for scene-specific recordings.")
+    files_to_install.update({path: bulk_transfer.encode(value) for path, value in updates.items()})
+    return files_to_install, result
+
+
+def bulk_filters(query):
+    types = set(query.get("type", []))
+    name = query.get("name", [""])[0].strip()
+    if not types <= set(bulk_transfer.TYPES) or len(name) > 160:
+        raise ValueError("The bulk transfer filters are invalid.")
+    return sorted(types), name.casefold()
+
+
+def bulk_result(result):
+    if result["skipped"]:
+        result["warning"] = "%d effect recording(s) skipped because their scenes are missing." % result["skipped"]
+    return result
+
+
+def bulk_failure(message):
+    log(message)
+    try:
+        write_json(BULK_STATUS, {"state": "failed", "error": message})
+    except OSError:
+        log("The bulk import result could not be saved.")
+
+
+def bulk_apply_pending():
+    """Apply the queued archive after claiming the server ports, before loading scene engines."""
+    if not os.path.isfile(BULK_PENDING):
+        return False
+    try:
+        with zipfile.ZipFile(BULK_PENDING) as archive:
+            filters = json.loads(archive.comment)
+            objects = bulk_transfer.read_archive(archive, filters)
+            changes, result = bulk_install_plan(archive, objects)
+            status = bulk_result(dict(result, state="applied"))
+            changes[BULK_STATUS] = bulk_transfer.encode(status)
+            bulk_transfer.install(archive, changes)
+    except OSError:
+        bulk_failure("Bulk import could not be installed. Check disk space and permissions.")
+        return False
+    except BULK_ERRORS as err:
+        log("Bulk import could not be applied: " + one_line(str(err)))
+        bulk_failure("Bulk import could not be applied. Check the archive and the destination scenes.")
+        return False
+    try:
+        os.remove(BULK_PENDING)
+    except OSError:
+        bulk_failure("The import was applied, but LED Studio could not remove the queued archive. Check data folder permissions.")
+    log("Bulk import applied: %d object(s)" % result["objects"])
+    return True
+
+
 class Front(BaseHTTPRequestHandler):
     """Process server requests, such as PIN and scene-list requests.
     Send other requests to the engine of the selected scene.
@@ -2239,6 +2665,78 @@ class Front(BaseHTTPRequestHandler):
         """
         return scene_named(self.headers.get("X-Scene")) or scene_named(self._cookie("led_studio_scene" if studio else "led_scene")) or SCENES[0]
 
+    def _bulk_transfer(self):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        try:
+            if self.command == "GET" and "download" in query:
+                with tempfile.TemporaryFile(dir=MAIN_DATA) as output:
+                    bulk_snapshot(output, bulk_filters(query))
+                    size = output.tell()
+                    output.seek(0)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition", 'attachment; filename="led-studio-%s.zip"' % time.strftime("%Y-%m-%d"))
+                    self.send_header("Content-Length", str(size))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    shutil.copyfileobj(output, self.wfile)
+                return
+            if self.command == "GET":
+                result = read_dict(BULK_STATUS)
+                if os.path.isfile(BULK_PENDING):
+                    result["pending"] = True
+                elif result.get("state") == "queued":
+                    result = {}
+                self._send(200, result)
+                return
+            if not self._own_page():
+                self._send(403, {"error": "Open LED Studio to manage bulk imports."})
+                return
+            if self.command == "DELETE":
+                with BULK_LOCK:
+                    Path(BULK_PENDING).unlink(missing_ok=True)
+                    Path(BULK_STATUS).unlink(missing_ok=True)
+                self._send(200, {})
+                return
+            if self.command != "POST":
+                self._send(405, {"error": "Unsupported bulk transfer request."})
+                return
+            filters = bulk_filters(query)
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 < length <= bulk_transfer.MAX_ZIP:
+                self._send(413, {"error": "Choose a ZIP archive up to 1 GiB."})
+                return
+            with tempfile.TemporaryDirectory(dir=MAIN_DATA) as folder:
+                upload = os.path.join(folder, "import.zip")
+                with open(upload, "wb") as output:
+                    while length:
+                        data = self.rfile.read(min(length, 1024 * 1024))
+                        if not data:
+                            raise ValueError("The archive upload ended early.")
+                        output.write(data)
+                        length -= len(data)
+                with BULK_LOCK:
+                    if os.path.exists(BULK_PENDING):
+                        self._send(409, {"error": "A bulk import is already queued. Restart to apply it or cancel it first."})
+                        return
+                    with zipfile.ZipFile(upload, "a") as archive:
+                        objects = bulk_transfer.read_archive(archive, filters)
+                        with SETUP_LOCK, LOCK:
+                            changes, result = bulk_install_plan(archive, objects)
+                        for content in changes.values():
+                            if isinstance(content, zipfile.ZipInfo):
+                                with archive.open(content) as stream:
+                                    while stream.read(1024 * 1024):
+                                        pass            # Verify the selected assets before queuing them.
+                        archive.comment = bulk_transfer.encode(filters)
+                    status = bulk_result(dict(result, state="queued"))
+                    write_json(BULK_STATUS, status)
+                    os.replace(upload, BULK_PENDING)
+            self._send(202, dict(status, pending=True))
+        except BULK_ERRORS as err:
+            message = str(err) if type(err) is ValueError else ""
+            self._send(400, {"error": message or "The bulk archive is incomplete or invalid."})
+
     def _route(self):
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
         if not SCENES:                                  # The first second of startup before scene loading.
@@ -2262,6 +2760,9 @@ class Front(BaseHTTPRequestHandler):
                     self._send(200, f.read(), "text/html; charset=utf-8")
             else:
                 self._send(401, {"error": "pin"})
+            return
+        if path == "/studio/api/bulk-transfer":
+            self._bulk_transfer()
             return
         if path in ("/api/frame-rate", "/studio/api/frame-rate"):
             scene = scene_named(self.headers.get("X-Scene"))
@@ -2640,6 +3141,22 @@ if __name__ == "__main__":
         print(problem.replace(" Nothing was changed.", "") + (" LED Studio is already running." if is_led_studio(remote) or is_led_studio(studio)
               else " Another program is using it. Close that program, or start LED Studio on another port:  server.py --port 8081"), flush=True)
         sys.exit(1)
+    if bulk_apply_pending():
+        next_remote, next_studio = saved_ports()
+        _, problem = listen([next_remote, next_studio])
+        if problem:
+            log("Imported ports could not be opened. Keeping the current ports. " + problem)
+            keep_settings(ports={"remote": remote, "studio": studio})
+            status = read_dict(BULK_STATUS)
+            status["warning"] = " ".join(filter(None, (status.get("warning"),
+                "The imported ports are unavailable. Studio kept its previous ports.")))
+            write_json(BULK_STATUS, status)
+        else:
+            remote, studio = next_remote, next_studio
+            stop_listening(set(LISTENERS) - {remote, studio})
+    detail = settings().get("detail")
+    if isinstance(detail, bool):
+        set_detail(detail)
     PORTS["remote"], PORTS["studio"] = remote, studio
     open_secure(remote)
     try:
