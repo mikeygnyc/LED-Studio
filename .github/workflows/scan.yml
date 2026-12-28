@@ -25,13 +25,12 @@ on:
         type: boolean
         default: false
 
-# It can read the code and nothing else: it cannot publish anything.
 permissions:
   contents: read
+  packages: read
 
 jobs:
   scan:
-    if: github.repository == 'Kloozek09/LED-Studio'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -43,12 +42,21 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: docker/login-action@v3
+        if: env.PUBLISHED == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Get the image
         run: |
           set -eu
           if [ "$PUBLISHED" = true ]; then
-            docker pull ghcr.io/kloozek09/led-studio:latest
-            docker tag ghcr.io/kloozek09/led-studio:latest led-studio-beta:scan
+            repository=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+            image="ghcr.io/$repository:latest"
+            docker pull "$image"
+            docker tag "$image" led-studio-beta:scan
           else
             docker build --pull -t led-studio-beta:scan .
           fi

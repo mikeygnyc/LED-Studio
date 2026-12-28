@@ -124,6 +124,17 @@ class TwinklyTest(unittest.TestCase):
         self.read()
         self.assertEqual(self.calls, ["gestalt", "summary", "led/layout/full", "led/config"])
 
+    def test_idle_checks_do_not_use_or_renew_an_invalid_session(self):
+        self.read()
+        token = self.device.token
+        self.session = None
+        self.calls.clear()
+        self.device.check()
+        self.device.check()
+        self.assertEqual(self.calls, ["gestalt", "gestalt"])
+        self.assertFalse(self.device.down)
+        self.assertEqual(self.device.token, token)
+
     def test_failed_renewal_during_map_read(self):
         self.read()
         self.calls.clear()

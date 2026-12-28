@@ -302,18 +302,21 @@ class Controller:
             raise ControllerError("%s refused %s" % (self.name, path))
         return reply
 
+    def _confirm_identity(self, gestalt):
+        expected = hardware_key(self)
+        if expected and twinkly_identity(gestalt.get("mac") or gestalt.get("uuid")) != expected:
+            raise OSError("The saved controller could not be confirmed at this address.")
+
     def _check_identity(self):
         # DHCP may have handed this address to another set of lights. Check
         # the public identity before either logging in or reusing a session.
-        expected = hardware_key(self)
-        if not expected:
+        if not hardware_key(self):
             return
         try:
             g = self._http("GET", "gestalt")
-            if twinkly_identity(g.get("mac") or g.get("uuid")) != expected:
-                raise ValueError("different controller")
         except Exception as e:
             raise OSError("The saved controller could not be confirmed at this address.") from e
+        self._confirm_identity(g)
 
     def _login(self, test_pro=False):
         self._check_identity()
@@ -377,18 +380,22 @@ class Controller:
             self.wait = RETRY_TIMEOUT if probe else TIMEOUT
             began = time.monotonic()
             try:
-                if fresh or not self.token:
-                    self._login(test_pro)
-                elif probe or method == "POST":
-                    self._check_identity()
-                try:
-                    reply = self._http(method, path, body, token=self.token)
-                except urllib.error.HTTPError as e:
-                    if e.code != 401:
-                        raise
-                    note("%s (%s) answered %s %s with HTTP 401. Signing in again." % (self.name, self.ip, method, path), detail=True)
-                    self._login(test_pro)
-                    reply = self._http(method, path, body, token=self.token)
+                if method == "GET" and path == "gestalt":
+                    reply = self._http(method, path)
+                    self._confirm_identity(reply)
+                else:
+                    if fresh or not self.token:
+                        self._login(test_pro)
+                    elif probe or method == "POST":
+                        self._check_identity()
+                    try:
+                        reply = self._http(method, path, body, token=self.token)
+                    except urllib.error.HTTPError as e:
+                        if e.code != 401:
+                            raise
+                        note("%s (%s) answered %s %s with HTTP 401. Signing in again." % (self.name, self.ip, method, path), detail=True)
+                        self._login(test_pro)
+                        reply = self._http(method, path, body, token=self.token)
                 if self.down:
                     note("%s (%s) is answering again" % (self.name, self.ip))
                 self.down = False
@@ -521,7 +528,7 @@ class Controller:
         """Asked now and then while nothing plays: is it still there? One that is not gets marked as away."""
         if self.gen1 and (self._flashing() or (self._last_http is not None and time.monotonic() - self._last_http < 10)):
             return
-        self.call("GET", "led/mode")
+        self.call("GET", "gestalt")
 
     def stored_id(self, uid):
         if self.gen1:
