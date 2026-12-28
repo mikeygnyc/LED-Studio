@@ -56,7 +56,7 @@ const switchTo = runInNewContext(`
   function build() { tabs.push(tab); }
   function select(next) {
     tab = next;
-    ${section('// Only rebuild the cards', 'for (const [id, c] of cards)')}
+    ${section('const shown = visible(s);', 'for (const [id, c] of cards)')}
   }
   select`, { tabs, visible: () => [effect], s: {} });
 switchTo('all');
@@ -68,7 +68,7 @@ assert.deepEqual(tabs, ['all', 'list', 'all']);
 
 const reads = [], shown = [];
 let timeout;
-const refresh = runInNewContext(section('let latest =', '// Small changes') + '\nrefresh', {
+const refresh = runInNewContext(section('let latest =', 'async function post(') + '\nrefresh', {
   state: null, document: { hidden: false }, busy: false, plEpoch: 0, note: {}, AbortController,
   setTimeout: fn => { timeout = fn; }, clearTimeout() {},
   fetch: (path, options) => new Promise((resolve, reject) => {

@@ -81,7 +81,7 @@
 </head>
 <body>
 <div id="app">
-  <!-- The sidebar: where you are, and where you can go -->
+  <!-- Studio navigation. -->
   <nav id="side" aria-label="LED Studio">
     <div class="brand">
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
@@ -152,7 +152,7 @@
     </div>
 
     <div class="side-foot">
-      <!-- Messages only: what the mobile view is doing, and lights that are not answering. -->
+      <!-- Remote playback and offline device messages. -->
       <div class="side-msg">
         <p id="publish-note" aria-live="polite"></p>
         <span id="lights-away" role="status" hidden></span>
@@ -168,7 +168,7 @@
   </nav>
 
   <div id="content">
-    <!-- The scene being worked on, on every page -->
+    <!-- Current scene selector. -->
     <div id="scene-bar">
       <div class="lights scene-pill">
         <span class="dot" id="lights-dot"></span>
@@ -176,12 +176,12 @@
           <strong id="lights-count">No lights yet</strong>
           <span id="tree-summary"></span>
         </div>
-        <!-- Kept for what it holds (the set of lights in use); the pill itself opens the list (pillMenu in app.js). -->
+        <!-- Keep the current device group here. pillMenu in app.js opens the menu. -->
         <select id="scene-pick" aria-label="Scene to work on" hidden></select>
         <svg class="scene-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
       </div>
     </div>
-    <!-- My effects: every saved effect as a card with a moving preview -->
+    <!-- Saved effect cards with animated previews. -->
     <section class="page" id="page-effects">
       <header class="page-head">
         <div class="page-title">
@@ -199,7 +199,7 @@
       </div>
     </section>
 
-    <!-- Effect Wizard: building an effect from layers of color and movement, without writing a script -->
+    <!-- Layer-based Effect Wizard. -->
     <section class="page" id="page-wizard" hidden>
       <div id="wz-start">
         <header class="page-head">
@@ -269,7 +269,7 @@
       </div>
     </section>
 
-    <!-- Tools: checking and correcting how the lights are mapped -->
+    <!-- Tools for light map changes. -->
     <section class="page" id="page-tools" hidden>
       <header class="page-head">
         <div class="page-title">
@@ -281,7 +281,7 @@
       </div>
     </section>
 
-    <!-- Scene Builder: every scene's lights in one room, moved and turned into place -->
+    <!-- Scene Builder for light positions and rotations. -->
     <section class="page" id="page-builder" hidden>
       <header class="page-head">
         <div class="page-title">
@@ -291,7 +291,7 @@
           <span class="sb-note" id="sb-note" aria-live="polite"></span>
           <button type="button" id="sb-load">Load scene</button>
           <button type="button" id="sb-keep">Save scene</button>
-          <button type="button" id="sb-undo" title="Take back the last change (Ctrl+Z).">Undo</button>
+          <button type="button" id="sb-undo" title="Undo the last change with Ctrl+Z.">Undo</button>
         </div>
       </header>
       <div class="sb-wrap">
@@ -299,12 +299,12 @@
           <canvas id="sb-gl"></canvas>
           <canvas id="sb-over" aria-hidden="true"></canvas>
           <div class="sb-tools">
-            <div class="sb-seg" id="sb-modes" role="group" aria-label="What clicking and dragging does">
+            <div class="sb-seg" id="sb-modes" role="group" aria-label="Pointer controls">
               <button type="button" data-mode="move" class="on">Move</button>
               <button type="button" data-mode="rotate">Rotate</button>
-              <button type="button" data-mode="place" title="Click a set of lights, then click a point on the grid to stand it there.">Place on grid</button>
+              <button type="button" data-mode="place" title="Select a set of lights. Select its position on the grid.">Place on grid</button>
             </div>
-            <label class="sb-opt" title="Moves land on the grid, and turns go in steps of 15 degrees."><input type="checkbox" id="sb-snap" checked> Snap</label>
+            <label class="sb-opt" title="Positions snap to the grid. Rotation uses 15-degree steps."><input type="checkbox" id="sb-snap" checked> Snap</label>
             <label class="sb-opt"><input type="checkbox" id="sb-names" checked> Device names</label>
             <label class="sb-opt">Grid
               <select id="sb-grid">
@@ -315,7 +315,7 @@
               </select>
             </label>
           </div>
-          <div class="sb-seg sb-views" id="sb-views" role="group" aria-label="Where to look from">
+          <div class="sb-seg sb-views" id="sb-views" role="group" aria-label="View direction">
             <button type="button" data-view="front">Front</button>
             <button type="button" data-view="side">Side</button>
             <button type="button" data-view="top">Top</button>
@@ -344,8 +344,8 @@
             <div id="sb-size-box">
             <h3>Size</h3>
             <div class="sb-three">
-              <label title="How big it is in the room, in grid units."><span>Size</span><input type="number" data-field="size" step="0.1" min="0.05" max="20"></label>
-              <label title="Stretches it upwards: a map does not say how tall the lights really are."><span>Height</span><input type="number" data-field="tall" step="0.01" min="0.02" max="6"></label>
+              <label title="Size in grid units."><span>Size</span><input type="number" data-field="size" step="0.1" min="0.05" max="20"></label>
+              <label title="Set the display height to match the physical lights."><span>Height</span><input type="number" data-field="tall" step="0.01" min="0.02" max="6"></label>
             </div>
             </div>
             <div id="sb-bend-box" hidden>
@@ -358,14 +358,14 @@
             </div>
             <div class="sb-acts">
               <button type="button" id="sb-floor" >Snap to ground</button>
-              <button type="button" id="sb-reset" title="Back to where it stood before anyone moved it.">Reset</button>
+              <button type="button" id="sb-reset" title="Restore the initial position.">Reset</button>
             </div>
           </div>
         </aside>
       </div>
     </section>
 
-    <!-- Devices: every scene and the devices in it, with names of your own -->
+    <!-- Scenes, devices, and device names. -->
     <section class="page" id="page-devices" hidden>
       <header class="page-head">
         <div class="page-title">
@@ -381,7 +381,7 @@
       </div>
     </section>
 
-    <!-- Playlists: named lists of effects, and what each sync group or scene is playing -->
+    <!-- Named playlists and playback state by scene or sync group. -->
     <section class="page" id="page-playlists" hidden>
       <header class="page-head">
         <div class="page-title">
@@ -403,7 +403,7 @@
       </div>
     </section>
 
-    <!-- Schedule: every scene's timers, in the order they come round -->
+    <!-- Scene timers in time order. -->
     <section class="page" id="page-schedule" hidden>
       <header class="page-head">
         <div class="page-title">
@@ -420,7 +420,7 @@
       </div>
     </section>
 
-    <!-- Sync: which scenes play in step -->
+    <!-- Scene synchronization controls. -->
     <section class="page" id="page-sync" hidden>
       <header class="page-head">
         <div class="page-title">
@@ -433,7 +433,7 @@
       </div>
     </section>
 
-    <!-- Preset Protection: an optional PIN that is needed before anything is deleted -->
+    <!-- Optional PIN for deletion. -->
     <section class="page" id="page-protect" hidden>
       <header class="page-head">
         <div class="page-title">
@@ -458,7 +458,7 @@
       </div>
     </section>
 
-    <!-- Advanced: the ports the pages answer on, and where the server keeps its files -->
+    <!-- Server ports and data locations. -->
     <section class="page" id="page-advanced" hidden>
       <header class="page-head">
         <div class="page-title">
@@ -481,10 +481,9 @@
               <button type="button" id="port-reset" hidden>Back to 8080</button>
             </div>
             <p class="note" id="port-note" aria-live="polite"></p>
-            <p class="note" id="port-fixed" hidden>The port was chosen when the server was started (<code>--port</code>), so it cannot be changed here.</p>
-            <p class="note">A new port is tried before the old one is given up: if this computer cannot reach it, nothing changes. Phones need the new address afterwards. If you ever cannot get back in, run <code>python3 server.py --reset-ports</code> in the server's folder and restart the server.</p>
-            <!-- Names of the owner's own that the server may be opened by (their own domain, a VPN's name): it answers to
-                 this computer's address and its home-network names without being told. -->
+            <p class="note" id="port-fixed" hidden>The <code>--port</code> startup option sets the port. Change that option to use a different port.</p>
+            <p class="note">Studio checks the new port before it closes the old port. If the new port is not available, Studio keeps the old port. After a port change, use the new address on the phone. If you cannot open Studio, run <code>python3 server.py --reset-ports</code> in the server folder. Start the server again.</p>
+            <!-- Additional host names, such as a domain name or VPN name. The server also accepts its network address and local names. -->
             <label for="hosts" class="set-label">Other names this server is opened by</label>
             <div class="set-row">
               <input id="hosts" type="text" placeholder="leds.example.com" autocomplete="off" spellcheck="false">
@@ -514,7 +513,7 @@
       </div>
     </section>
 
-    <!-- Mobile view: settings for the page people open on their phones -->
+    <!-- Remote settings. -->
     <section class="page" id="page-mobile" hidden>
       <header class="page-head">
         <div class="page-title">
@@ -531,7 +530,7 @@
               <button type="button" id="mobile-qr" aria-controls="mobile-qr-box" aria-expanded="false">Show QR Code to address</button>
             </div>
             <div class="qr-box" id="mobile-qr-box" hidden></div>
-            <!-- The secure address, which a phone's camera needs: shown when the server has a secure port. -->
+            <!-- Show the HTTPS address for camera mapping if the server has an HTTPS port. -->
             <div id="mobile-secure" hidden>
               <h2>Mapping Address</h2>
               <div class="set-row addr">
@@ -559,7 +558,7 @@
       </div>
     </section>
 
-    <!-- The workspace: one effect or tool, the 3D view and its controls -->
+    <!-- Workspace for the selected effect or tool. -->
     <section id="workspace" hidden>
       <header id="work-bar">
         <button type="button" id="work-back" title="Back">

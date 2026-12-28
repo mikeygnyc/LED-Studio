@@ -1,13 +1,8 @@
-"""LED Studio's HTTPS certificate and the separate, temporary key for the Twinkly Pro test.
-
-A phone's browser lets a page use the camera only over a secure connection. The mobile view maps the lights with
-the camera (mapview.js), so the server also answers on a secure port, with a certificate it makes for itself the
-first time: there is no other kind for a machine on a home network, which has no public name for anyone to vouch
-for. A browser cannot know such a certificate, so the first visit from each phone shows a warning to tap through;
-after that the connection is encrypted like any other.
-
-Only Python's own library is used, so the key and the certificate are built here: a 2048-bit RSA key and an X.509
-certificate naming this machine's addresses on the home network, signed with its own key.
+"""Create the HTTPS certificate and a separate temporary key for Twinkly Pro tests.
+The phone browser requires HTTPS for camera mapping in the Remote.
+The server makes a self-signed X.509 certificate with a 2048-bit RSA key and its local addresses.
+The browser can show a warning on the first connection after the certificate changes.
+The server uses the Python standard library.
 """
 import base64
 import hashlib
@@ -23,7 +18,9 @@ SMALL = [p for p in range(3, 2000, 2) if all(p % q for q in range(3, int(p ** 0.
 
 
 def _prime(bits):
-    """A random prime of this many bits (Miller-Rabin: the chance of a wrong answer is far below one in 2^80)."""
+    """Generate a random prime of the specified bit length.
+    The Miller-Rabin test has an error probability below 1 in 2^80.
+    """
     while True:
         n = secrets.randbits(bits) | (1 << (bits - 1)) | (1 << (bits - 2)) | 1
         if any(n % p == 0 for p in SMALL):
@@ -99,16 +96,17 @@ def _sign(body, n, d):
 
 
 def twinkly_start():
-    """A single opening message. Never use the HTTPS key or keep the temporary private key."""
+    """Build one initial message for a Twinkly test. Use a new key and discard the temporary private key.
+    """
     n, e, d, _, _ = _rsa_key()
     nonce = secrets.token_bytes(8)
-    # Three length-delimited protobuf fields seen on Plus. A 2048-bit RSA key with
-    # exponent 65537 gives a 294-byte public key and a 256-byte signature.
+    # Twinkly Plus uses three protobuf fields with length prefixes.
+    # The 2048-bit RSA key with exponent 65537 gives a 294-byte public key and a 256-byte signature.
     return b"\x0a\x08" + nonce + b"\x12\xa6\x02" + _public(n, e) + b"\x1a\x80\x02" + _sign(nonce, n, d)
 
 
 def make(names, addresses):
-    """(certificate, key), both as PEM text: for these host names and addresses, signed by its own key."""
+    """Return the self-signed certificate and its key as PEM text for these host names and addresses."""
     n, e, d, p, q = _rsa_key()
     key = _seq(_int(0), _int(n), _int(e), _int(d), _int(p), _int(q), _int(d % (p - 1)), _int(d % (q - 1)), _int(pow(q, -1, p)))
     name = _seq(_der(0x31, _seq(_oid("2.5.4.3"), _der(0x0C, b"LED Studio"))))
@@ -131,8 +129,8 @@ def _home(address):
 
 
 def main_address():
-    """The address phones reach this machine at: the one its own traffic leaves by. None if it has none just now
-    (no network), or if that is an address out on the internet."""
+    """Return the main private network address, or None if no private address is available.
+    """
     try:
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -146,8 +144,9 @@ def main_address():
 
 
 def addresses():
-    """Every address this machine has on a home network (never one out on the internet): the main one first, then
-    the rest, which are mostly not for phones at all (a virtual machine's switch, a container's network, a VPN)."""
+    """Return local private addresses, with the main address first.
+    Other addresses can belong to virtual machines, containers, or VPN interfaces.
+    """
     main, found = main_address(), set()
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
@@ -158,14 +157,11 @@ def addresses():
 
 
 def context(folder):
-    """What a secure port needs, from the certificate kept in `folder`. (context, the addresses it names, made afresh?)
-
-    The certificate is made now if there is none, if it is about to run out, or if it does not name the address
-    phones reach this machine at. Not for any other address the machine has or gains: a phone that has been told
-    to go ahead in spite of the warning is told so for this one certificate, and is warned afresh by a new one. A
-    computer with virtual machines, containers or a VPN has addresses that come and go (some change at every
-    start), which no phone ever uses: making a new certificate for each of those brought the warning back for
-    nothing."""
+    """Return the TLS context, certificate addresses, and whether the function made a new certificate.
+    Read the certificate from folder. Replace it if absent, near expiration, or missing the main address.
+    Changes to other interface addresses do not cause replacement.
+    A replacement can cause a browser to show the certificate warning again.
+    """
     cert, key, about = (os.path.join(folder, n) for n in ("certificate.pem", "key.pem", "certificate.json"))
     mine, main, fresh = addresses(), main_address(), False
     try:
@@ -177,7 +173,8 @@ def context(folder):
         said, good = {}, False
     if not good:
         os.makedirs(folder, exist_ok=True)
-        # (named: the addresses it has now, the main one first, then those the last certificate named, sixteen at most)
+        # Include the current addresses first, with the main address first.
+        # Then include earlier certificate addresses up to a total of 16.
         named = []
         for a in mine + [a for a in (said.get("addresses") or []) if isinstance(a, str)]:
             if a not in named:

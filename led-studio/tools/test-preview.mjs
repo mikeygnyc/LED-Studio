@@ -23,8 +23,8 @@ const page = {
 };
 const api = runInNewContext([
   section('const editHeaders =', 'async function saveLayout'),
-  section('function showPage(page)', '// ---------- My effects'),
-  section('const tree = {', '// A small moving picture'),
+  section('function showPage(page)', 'const thumbs = new Map('),
+  section('const tree = {', 'function previewOf('),
   '({showPage,startTreePreview,stopTreePreview,treeFollow,tree})'
 ].join('\n'),page);
 await api.startTreePreview();

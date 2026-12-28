@@ -24,7 +24,7 @@ function fetch(path, options) {
 
 const app = runInNewContext([
   section('app', 'const connectionKey =', 'async function watchConnection'),
-  section('app', 'async function renameDevice', '// ---------- the mobile view'),
+  section('app', 'async function renameDevice', 'function pageMark('),
   '({ connectionKey, renameDevice })'
 ].join('\n'), {
   scenes: { current: scene.id }, state: { layout }, fetch, loadScenes() {},
@@ -35,7 +35,7 @@ await app.renameDevice(scene, original, 'Porch');
 assert.deepEqual(layout.devices.map(d => d.name), ['Path', 'Porch']);
 
 const wantGap = runInNewContext(
-  section('builder', 'let askingGap =', '// ---------- changing things') + '\nwantGap',
+  section('builder', 'let askingGap =', 'const snapTo =') + '\nwantGap',
   { fetch, load() {}, B: { mode: 'bend' }, chosen: () => ({ id: scene.id, needsGap: original }),
     askText: () => '10', tell: message => notices.push(message) }
 );

@@ -1,17 +1,14 @@
-// The Effect Wizard: making an effect without writing a script.
+// Effect Wizard editor for effects made from layers.
 //
-// An effect is built from layers, like tracks in a video editor. Each layer is one kind of color or movement
-// (stripes, sparkle, comets, snow, or one of your saved effects), with its own colors and settings. The timeline
-// along the bottom says when in the loop each layer shows; the panel on the right changes the one that is
-// selected. The drawing itself is done by runtime/Compose.js, which the saved effect also uses, so what is seen
-// here is what plays on the lights and on the mobile view.
+// Each layer has colors, movement, and its own settings.
+// The timeline shows the active interval of each layer. The right panel changes the selected layer.
+// runtime/Compose.js renders the preview and the saved effect for playback.
 //
-// A saved wizard effect is an ordinary entry in My effects: a few lines of script holding the layers.
+// Save an effect in My effects as a script with the layer data.
 //
-// An effect can also be made for the whole scene: every set of lights, standing where the Scene Builder has them
-// (comp.room). It is drawn over all of them at once, so a sweep crosses the room from one set to the next. Each
-// layer can then go on everything or only on chosen sets (L.only), and can be one picture across the room or its
-// own copy on each set (L.per), with each set starting a little after the one before (L.gap).
+// comp.room uses the LED positions from the Scene Builder. A full-scene effect can extend across devices.
+// L.only selects the sets of lights for a layer. L.per makes a copy of the layer for each set.
+// L.gap delays the start of each set relative to the previous set.
 
 import { TreeViewer } from './viewer.js';
 import { loadRoom, partsFor, sliceOf, deviceData, showRoom } from './room.js';
@@ -42,8 +39,8 @@ function targeting(L, out) {
 }
 const DRAFT = 'led-wizard-draft';
 const SWATCHES = ['#ff0014', '#ff7a00', '#ffc21a', '#fff4ec', '#ffffff', '#00c040', '#00d0c8', '#0a5cff', '#7a2cff', '#ff2aa0', '#000000'];
-// White is chosen by its color temperature, on a scale in kelvin (the "W" beside the swatches): see kelvin in
-// runtime/Compose.js, which also says what lights with a white LED of their own do with it.
+// Use the W control next to the colors to set the white color temperature in kelvins.
+// See kelvin in runtime/Compose.js for white-channel conversion.
 const MIN_LENGTH = 0.02;
 const HEX = /^#[0-9a-f]{6}$/i;
 const tooLarge = script => new TextEncoder().encode(script).length > 280 * 1024;
@@ -65,7 +62,7 @@ function layer(type, colors, p, more) {
   return Object.assign(l, more || {});
 }
 
-// Places to start from. Each is a finished effect that can be taken apart and changed.
+// Starting effects for use as editable compositions.
 const STARTERS = [
   { name: 'Blank', about: 'Nothing yet. Add your own layers.', comp: { shape: 'cone', seconds: 12, base: '#000000', layers: [] } },
   { name: 'Candy stripes', about: 'Red and white stripes with a sparkle.', comp: { shape: 'cone', seconds: 12, base: '#000000', layers: [
@@ -97,16 +94,16 @@ const STARTERS = [
     layer('sparkle', { a: '#ffffff', b: '#ffe9b0' }, { amount: 3, speed: 5, sharp: 7 })] } }
 ];
 
-// The script a composition is saved as.
+// Make the script for a composition.
 export function scriptOf(comp) {
   const name = String(comp.name || 'Effect').replace(/[^A-Za-z0-9 _\-()']/g, '');
-  return `// ${name}\n// Made with the Effect Wizard in LED Studio. Open it there to change it.\n`
+  return `// ${name}\n// To edit this effect, open it in the LED Studio Effect Wizard.\n`
     + `var composition = ${JSON.stringify(comp)};\n`
     + 'var settings = Compose.settings(composition);\n'
     + 'var createAnimation = function (settings) { return Compose.animation(composition, settings); };\n';
 }
 
-// The composition inside a saved script, or null if the script was not made here.
+// Read the composition from a saved Wizard script, or return null for another type of script.
 export function compositionOf(script) {
   if (!script || !script.includes('Compose.animation(')) { return null; }
   const m = /^var composition = (\{[^\n]*\});\s*$/m.exec(script);
@@ -122,10 +119,10 @@ export function createWizard(host) {
   const wz = {
     comp: null, sel: -1, entry: null, clean: '', cats: [], show: 'mine', session: 0, saving: null,
     anim: null, shownAnim: null, shownFrame: -1, t: 0, playing: true,
-    viewer: null, rgb: null, viewKey: '', needCam: false, rotate: null,      // rotate: the Auto-rotate box once it has been clicked
+    viewer: null, rgb: null, viewKey: '', needCam: false, rotate: null,      // Saved state of the Auto-rotate checkbox after user input.
 
     worker: null, runId: 0, timer: 0,
-    room: null, live: null,                 // the whole scene, and the current scene's own part of what was drawn
+    room: null, live: null,                 // Full-scene data and the local scene part of the render.
     history: [], at: -1, histTimer: 0, timing: null,
     cards: [], startJob: 0, thumbClock: 0, bound: false
   };
@@ -142,13 +139,13 @@ export function createWizard(host) {
   const layerName = (L) => (L.type === 'effect' ? (L.name || 'One of my effects') : (Compose.type(L.type) || { name: L.type }).name);
   const seconds = (v) => +(v * wz.comp.seconds).toFixed(1);
 
-  // ---------- keeping unsaved work ----------
+  // Unsaved drafts
 
   function saveDraft() {
     try {
       if (dirty()) { localStorage.setItem(DRAFT, JSON.stringify({ comp: wz.comp, entry: wz.entry ? wz.entry.name : '', cats: wz.cats })); }
       else { localStorage.removeItem(DRAFT); }
-    } catch (err) { /* no room or private browsing: the work is still on screen */ }
+    } catch (err) { /* If storage is full or unavailable, keep the draft on screen. */ }
   }
   function readDraft() {
     try {
@@ -157,10 +154,9 @@ export function createWizard(host) {
     } catch (err) { return null; }
   }
 
-  // ---------- drawing ----------
+  // Preview rendering
 
-  // The line beside the name. A message (saved, or something wrong) stays for a few seconds before the usual
-  // summary of the effect comes back.
+  // Show a status message next to the effect name for a few seconds. Then show the effect summary again.
   function setStatus(text, kind) {
     const s = $('#wz-status');
     s.textContent = text;
@@ -169,7 +165,7 @@ export function createWizard(host) {
     wz.held = !!kind;
     if (kind === 'good') { wz.noteTimer = setTimeout(() => { wz.held = false; summary(); }, 5000); }
   }
-  // The line beside the name is for messages only (a fault, "Saved"); once the effect draws again it is cleared.
+  // Clear the status message when the preview renders again.
   function summary() {
     if (!wz.comp || !wz.anim || wz.held) { return; }
     const s = $('#wz-status');
@@ -195,7 +191,7 @@ export function createWizard(host) {
     if (!wz.comp) { return; }
     if (wz.worker) { wz.worker.terminate(); }
     if (wz.comp.room && !wz.room) {
-      // The whole scene is fetched first: every scene's lights, and where the Scene Builder has them.
+      // Load the scene lights and their Scene Builder positions before rendering.
       const waiting = ++wz.runId;
       loadRoom().then((got) => {
         if (waiting !== wz.runId || !wz.comp) { return; }
@@ -222,7 +218,7 @@ export function createWizard(host) {
       if (key !== wz.viewKey) {
         const keepCamera = room && wz.viewKey.startsWith('room:');
         wz.viewKey = key;
-        const round = !room && Compose.shape(wz.comp.shape).lay === 'cone' && (!!model || !host.flat()), main = host.viewOpts();      // flat lights are never shown as something round
+        const round = !room && Compose.shape(wz.comp.shape).lay === 'cone' && (!!model || !host.flat()), main = host.viewOpts();      // Use a flat preview for flat lights.
         if (room) {
           Object.assign(wz.viewer.opts, { zScale: 1, yScale: 1, size: 0.3, halo: 0.5, closest: 0.25, exposure: 1, hideFar: false, autoRotate: wz.rotate === null ? false : wz.rotate, showOff: true, showWire: false });
           if (!wz.solids && room.parts.some(p => p.solid)) { wz.solids = createSolids(wz.viewer.gl); }
@@ -237,10 +233,10 @@ export function createWizard(host) {
         $('#wz-rotate').checked = wz.viewer.opts.autoRotate;
       }
       wz.anim = a;
-      // "Preview on lights" shows the scene LED Studio is on: for a whole-scene effect, that scene's own part.
+      // Preview on lights uses the selected scene. For a full-scene effect, send only its local part.
       wz.live = room ? sliceOf(room, a, room.current) : null;
       if (wz.live) { wz.live.real = true; }
-      if ($('#wz-status').className === 'error') { wz.held = false; }       // it draws again, so the fault is gone
+      if ($('#wz-status').className === 'error') { wz.held = false; }       // Clear the render error after a successful render.
       summary();
       if (a.real || wz.live) {
         host.treeFollow();
@@ -257,13 +253,13 @@ export function createWizard(host) {
     if (!rgb || rgb.length !== n * 3) { return; }
     for (let i = 0, o = f * n * 4, p = 0; i < n; i++, o += 4, p += 3) {
       const w = d[o + 3];
-      rgb[p] = Math.min(255, d[o] + w); rgb[p + 1] = Math.min(255, d[o + 1] + (w * 178 >> 8)); rgb[p + 2] = Math.min(255, d[o + 2] + (w * 111 >> 8));       // (the white LED is a warm white)
+      rgb[p] = Math.min(255, d[o] + w); rgb[p + 1] = Math.min(255, d[o + 1] + (w * 178 >> 8)); rgb[p + 2] = Math.min(255, d[o + 2] + (w * 111 >> 8));       // The white LED uses warm white.
     }
     wz.viewer.setColors(rgb);
     wz.shownFrame = f; wz.shownAnim = a;
   }
 
-  // Called for every screen refresh while the wizard is showing.
+  // Update the preview at each screen refresh while the wizard is open.
   function tick(dt) {
     if (!wz.comp) { paintCards(); return; }
     const a = wz.anim;
@@ -281,8 +277,8 @@ export function createWizard(host) {
     if (wz.needCam && canvas.clientWidth) {
       wz.needCam = false;
       wz.viewer.resetCamera();
-      if (wz.comp.room) { wz.viewer.yaw = 0.3; wz.viewer.pitch = 0.3; wz.viewer.pan = [0, (wz.room ? wz.room.high : 1) / 2 - 0.5, 0]; }                          // a room is seen from a little above
-      else if (wz.viewer.opts.hideFar === false) { wz.viewer.yaw = 0; wz.viewer.pitch = 0.03; }  // flat shapes are seen from the front
+      if (wz.comp.room) { wz.viewer.yaw = 0.3; wz.viewer.pitch = 0.3; wz.viewer.pan = [0, (wz.room ? wz.room.high : 1) / 2 - 0.5, 0]; }                          // Use a view slightly above the room.
+      else if (wz.viewer.opts.hideFar === false) { wz.viewer.yaw = 0; wz.viewer.pitch = 0.03; }  // Use a front view for a flat shape.
     }
     if (wz.fitUI?.active) {
       wz.fitUI.draw(a ? wz.t * a.fps / a.frameCount : 0);
@@ -298,7 +294,7 @@ export function createWizard(host) {
     $('#wz-play').textContent = on ? 'Pause' : 'Play';
   }
 
-  // ---------- changes, undo and redo ----------
+  // Edits, undo, and redo
 
   function remember() {
     clearTimeout(wz.histTimer);
@@ -328,7 +324,7 @@ export function createWizard(host) {
     if (fitting && fitting.layer.type === wz.comp.layers[wz.sel]?.type) { wz.fitUI?.open(fitting.target, fitting.tool); }
   }
 
-  // Something in the effect changed. now: it was a whole step (a layer added, moved, removed), not a slider on its way.
+  // Record a composition change. now indicates a completed edit, such as a layer addition, move, or removal.
   function changed(now) {
     clearTimeout(wz.histTimer);
     if (now) { remember(); } else { wz.histTimer = setTimeout(remember, 500); }
@@ -336,7 +332,7 @@ export function createWizard(host) {
     renderSoon();
   }
 
-  // ---------- the timeline ----------
+  // Timeline
 
   function barPaint(L) {
     if (L.type === 'paint2d') {
@@ -901,8 +897,8 @@ export function createWizard(host) {
 
   // ---------- adding a layer ----------
 
-  // A small moving picture of a kind of layer, for the list to choose from: the kind by itself, as it starts out,
-  // on the lights the effect is being made for. Each is drawn once and kept (kindPics: lights and kind -> picture).
+  // Render a preview for each layer type in the selection list.
+  // Use its defaults and the current effect's LEDs. Cache the result by lights and layer type in kindPics.
   const kindPics = new Map();
   // Favorites are a browser preference shared across scenes, separate from the composition.
   const favoriteKey = 'led-wizard-favorites';
@@ -947,8 +943,8 @@ export function createWizard(host) {
       }
       requestAnimationFrame(play);
     };
-    // They are drawn three at a time, in the order they are listed, and stop being drawn when the list is closed.
-    // (only for the groups that are open: a group folded away has its pictures drawn when it is opened)
+    // Render three previews at a time in list order for open groups only.
+    // Stop when the list closes. When a group opens, render its previews.
     let workers = 0;
     const fill = () => {
       const next = async () => {
@@ -1115,10 +1111,9 @@ export function createWizard(host) {
     $('#wz-scene').classList.toggle('on', !!comp.room);
   }
 
-  // "Preset Shape or Scene": what the effect is laid out for. A preset shape (a tree, a window, a wall...), or
-  // the whole scene, every set of lights at once where the Scene Builder has them.
-  // A small window of choices under a button of the bar. Returns it (with shut() and place()), or null when the
-  // click was to close the one already open.
+  // Preset Shape or Scene selects a preset shape or the full arrangement from the Scene Builder.
+  // Open the options below the toolbar button.
+  // Return the menu with shut() and place(), or null if the user closes the active menu.
   function barMenu(button, key, label) {
     const old = document.querySelector('.wz-pop');
     if (old) { old.remove(); if (old.dataset.k === key) { return null; } }
@@ -1155,8 +1150,8 @@ export function createWizard(host) {
     return () => job === loadJob && session === wz.session && comp === wz.comp;
   }
 
-  // "Preset shape": the things lights go on. Choosing one builds the effect on that shape, shown as a ready-made
-  // model of it; "My lights" goes back to this scene's own lights. Either takes the effect off the whole scene.
+  // Preset shape uses a sample model for the effect. My lights uses the current scene's lights.
+  // Both selections clear the full-scene target.
   function shapeMenu(button) {
     const pop = barMenu(button, 'shape', 'Preset shape');
     if (!pop) { return; }
@@ -1209,9 +1204,9 @@ export function createWizard(host) {
     }
   }
 
-  // "Load scene": the scenes kept in the Scene Builder, and the arrangement as it stands now. Choosing one builds
-  // the effect on every set of lights at once, standing where that scene has them. A kept scene is loaded just as
-  // the Scene Builder loads it, so it becomes the arrangement in use there too.
+  // Load scene lists saved arrangements and the current Scene Builder arrangement.
+  // A selection uses all its lights at their saved positions for the effect.
+  // A saved arrangement also becomes active in the Scene Builder.
   async function loadScene(name) {
     const current = startLoad();
     if (name) {
@@ -1486,11 +1481,10 @@ export function createWizard(host) {
     }
   }
 
-  // ---------- sharing: an effect as a file ----------
-  // Export writes the effect on screen to a small file; Import (on the start screen) opens such a file as a new,
-  // unsaved effect. Nothing in a file is trusted: tidy() rebuilds the effect from the kinds of layer, colors and
-  // settings this version knows, and drops everything else. Script layers cannot be checked that way, so the
-  // import asks about them; whatever is let in still runs locked down (see effect-worker.js).
+  // Effect file import and export
+  // Export saves the current effect. Import opens a file as a new unsaved effect.
+  // tidy() keeps only layer types, colors, and settings that this version can validate.
+  // Ask before you import script layers. They run under the worker restrictions in effect-worker.js.
 
   function tidy(raw) {
     if (!raw || typeof raw !== 'object' || !Array.isArray(raw.layers)) { return null; }
@@ -1553,8 +1547,8 @@ export function createWizard(host) {
     setStatus(`Exported as "${name}.effect.json". Send that file to share this effect.`, 'good');
   }
 
-  // A file may carry "One of my effects" layers, which are script. Asks what to do with them:
-  // resolves 'all', 'without' (leave those layers out), or null (do not import).
+  // An import can contain scripts in One of my effects layers.
+  // Return 'all' to keep them, 'without' to omit them, or null to cancel.
   function askAboutScript(names) {
     return new Promise((resolve) => {
       const cancel = el('button', { type: 'button', textContent: 'Cancel' });
@@ -1651,8 +1645,8 @@ export function createWizard(host) {
     $('#wz-dup').addEventListener('click', () => { if (wz.comp.layers[wz.sel]) { copyLayer(wz.sel); } });
     $('#wz-cat').addEventListener('click', (e) => catMenu(e.currentTarget));
 
-    // The bar along the top of the timeline is dragged to make the timeline taller (more layers in view) or
-    // shorter (more room for the picture). The height is remembered on this device.
+    // Drag the top of the timeline to change its height and the number of visible layers.
+    // Remember the height on this device.
     const grip = $('#wz-grip'), tl = $('#wz-timeline');
     const setHeight = (px, keep) => {
       if (!px) { tl.style.height = ''; tl.classList.remove('sized'); }
@@ -1754,8 +1748,8 @@ export function createWizard(host) {
     liveAnim: () => (!wz.comp || !wz.anim ? null : wz.comp.room ? wz.live : wz.anim.real ? wz.anim : null),      // what to show on the real lights
     current: () => wz.entry,
     save: async () => { await save(); return !dirty(); },         // for a question elsewhere about leaving this effect unsaved
-    // Changing the scene to work on loads the page again. hold() is the effect being edited, to be handed back
-    // to resume() afterwards so the work carries on where it was.
+    // Studio reloads after a scene change. hold() saves the current draft.
+    // resume() restores the draft after the reload.
     loadScene,
     hold: () => (wz.comp ? { comp: wz.comp, entry: wz.entry ? wz.entry.name : '', cats: wz.cats, dirty: dirty() } : null),
     resume(held) {

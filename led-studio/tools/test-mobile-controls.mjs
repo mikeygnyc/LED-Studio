@@ -38,7 +38,7 @@ const state = { scene: 'yard', effects, favorites: [2, 3] };
 const sent = [];
 let results;
 const filter = runInNewContext([
-  section('// ---- sliders ----', '// The row of categories.'),
+  section('const sliders =', 'function drawCats('),
   'function show(s) { display(visible(s).map(e => e.id)); }',
   '(t, c) => { tab = t; cat = c; show(state); }'
 ].join('\n'), {

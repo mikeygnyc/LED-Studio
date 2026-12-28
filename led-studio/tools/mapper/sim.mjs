@@ -1,11 +1,10 @@
 // Pretend lights, a pretend camera, and the film it would take of them: the test bench for studio/js/mapper.js.
 //
-// Nothing here is part of LED Studio as it runs; it is for trying the camera mapping where the truth is known.
-// A scene is a light whose LEDs sit at known places in a room (metres, y up), wired in a known order and shared out
-// among the parts the light takes colors for. A camera films it flashing the mapping code, with what a real phone
-// adds: blur and glare round each LED, noise, a wandering hand, exposure that breathes, frames caught half way
-// through a change, a light that answers late, reflections, a lamp or a television in the background, the far side
-// of a tree hidden by the tree. What mapper.js makes of the film is then measured against the truth.
+// Simulate camera mapping for tests with known LED positions. This module is not part of production playback.
+// A scene has positions in meters, with y up, a known wire order, and groups that share an input color.
+// Record a simulated flash sequence with blur, glare, noise, camera motion, and exposure changes.
+// Add transitions within frames, device delays, reflections, and background light as necessary.
+// Solid objects can hide LEDs on the far side. Compare mapper.js results with the known positions.
 //
 // It imports nothing, so that it can be handed about as one file.
 
@@ -116,8 +115,8 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const unit = (a) => { const n = Math.hypot(...a) || 1; return a.map((v) => v / n); };
 
-// A camera standing at `place`, looking at `target`. fov: how wide its longer side sees, in degrees. roll: tilted
-// sideways by this many degrees (nobody holds a phone dead level).
+// Make a camera at place that points toward target.
+// fov is the angle across the longer image side, in degrees. roll is rotation about the viewing axis.
 export function camera(place, target, options = {}) {
   const width = options.width || 480, height = options.height || 270, fov = options.fov || 66;
   const f = unit(target.map((v, i) => v - place[i]));
@@ -130,8 +129,8 @@ export function seen(cam, p) {                                      // where a p
   const d = p.map((v, i) => v - cam.place[i]), z = dot(d, cam.forward);
   return [cam.width / 2 + cam.lens * dot(d, cam.right) / z, cam.height / 2 - cam.lens * dot(d, cam.up) / z, z];
 }
-// The places a person films from, walking round the light. turn: degrees between one and the next; way: 1 to their
-// right. loose: how carelessly (0 exact; 1 is angles off by 15 degrees or so, nearer and further, higher and lower).
+// Return camera positions around the light. turn is the angle between positions. way=1 moves right.
+// loose=0 uses exact positions. loose=1 can add approximately 15 degrees of angle error and variations in distance and height.
 export function walkRound(sc, views, r, options = {}) {
   const { middle, size, lo, hi } = middleOf(sc), turn = options.turn || 90, way = options.way || 1, loose = options.loose === undefined ? 1 : options.loose;
   const fov = options.fov || 66, far = (options.far || 1) * (size / 2) / Math.tan(fov * Math.PI / 360) * (options.portrait ? 1.4 : 2.2);
@@ -156,10 +155,9 @@ export function standBefore(sc, r, options = {}) {
 
 export const EASY = { fps: 30, blob: 1.3, glare: 0.04, gain: 300, noise: 1.5, room: 8, shake: 0, breathe: 0, late: 0.08, jitter: 0.01, hiccup: 0, drop: 0, mirror: 0, lamp: 0, telly: 0, car: 0, exposure: 0.6, fade: 0 };
 export const PHONE = { ...EASY, noise: 3, room: 14, shake: 1.2, breathe: 0.25, late: 0.1, jitter: 0.03, hiccup: 0.05, drop: 0.02, lamp: 1, exposure: 0.9 };
-// A lit room, as real passes are often filmed in: the room's lamps are on, so the picture is
-// bright all over (about 90 of 255, the lights adding a tenth to that) and full of things with hard edges, which a
-// moving hand makes swing as much as a light flashing does; the walls take up the lights' glow; the hand wanders
-// further and sinks; and the lights begin about 0.18 s after they are told to.
+// Simulate a bright room with brightness approximately 90 of 255 and a flash change of one tenth of that.
+// Sharp edges create brightness changes as the camera moves. The walls reflect LED light.
+// Use more drift and a vertical change in camera position. Start the flash sequence approximately 0.18 s after the request.
 export const LIT = { ...PHONE, room: 80, texture: 1, bounce: 22, shake: 2.2, drift: 0.5, breathe: 0.3, late: 0.18, jitter: 0.04, noise: 3.5 };
 export const ROUGH = { ...PHONE, noise: 5, room: 26, shake: 2.6, breathe: 0.4, jitter: 0.05, hiccup: 0.12, drop: 0.05, mirror: 0.45, telly: 1, car: 1, glare: 0.08, fps: 24 };
 
@@ -203,8 +201,8 @@ export function film(sc, cam, plan, r, options = {}) {
   truth.forEach((t) => {
     if (!t.glow) { return; }
     t.x /= t.glow; t.y /= t.glow;
-    // A part whose LEDs are in two places (the end of one strand and the start of the next) has no one middle: the
-    // middle of each cluster of its LEDs counts as right too.
+    // A part can span the end of one strand and the start of another.
+    // Accept the center of either LED cluster as a correct position.
     const gaps = t.leds.slice(1).map((l, i) => Math.hypot(l[0] - t.leds[i][0], l[1] - t.leds[i][1])).sort((a, b) => a - b);
     const wide = Math.max(8, 3 * (gaps[0] || 0));
     t.also = [];
@@ -222,8 +220,8 @@ export function film(sc, cam, plan, r, options = {}) {
   const room = new Float32Array(N);
   for (let p = 0; p < N; p++) { room[p] = o.room * (0.6 + 0.8 * (p / W | 0) / H) + 3 * Math.sin((p % W) / 37) * Math.cos((p / W | 0) / 23); }
   if (o.texture) {
-    // things in a lit room: lighter and darker than the wall behind them, with hard edges, some of them striped
-    // (shelves, blinds, a radiator). A hand that moves makes every edge of them swing.
+    // Use sharp-edged objects of different brightness, some with stripes.
+    // These simulate shelves, blinds, and a radiator. Camera motion moves their edges.
     for (let k = 0; k < Math.round(34 * o.texture); k++) {
       const x0 = Math.round(r.between(-0.1, 1) * W), y0 = Math.round(r.between(-0.1, 1) * H), w = Math.round(r.between(0.03, 0.3) * W), h = Math.round(r.between(0.03, 0.3) * H);
       const v = r.between(-0.75, 1.1) * o.room, stripes = r() < 0.3 ? Math.round(r.between(3, 9)) : 0, upright = r() < 0.5;
@@ -245,8 +243,8 @@ export function film(sc, cam, plan, r, options = {}) {
   const shown = plan.steps.map((s) => lead + s.at + o.late + Math.abs(r.bell()) * o.jitter + (r() < o.hiccup ? r.between(0.08, 0.16) : 0));
   for (let i = 1; i < shown.length; i++) { shown[i] = Math.max(shown[i], shown[i - 1] + 0.02); }
   const stepAt = (t) => { let i = -1; while (i + 1 < shown.length && shown[i + 1] <= t) { i++; } return i < 0 || t > lead + plan.seconds + o.late ? -1 : i; };
-  // (a plan in colors is filmed in colors: each of red, green and blue as a picture of its own, the camera seeing a
-  // little of each color in the others, `cross`, and every one burning out at full white as a real one does)
+  // Record RGB code steps with a plane for each channel.
+  // cross mixes a small part of each channel into the others. Full white can saturate all channels.
   const colors = plan.color ? 3 : 1, level = o.level === undefined ? 1 : o.level, cross = o.cross === undefined ? 0.12 : o.cross;
   const stepLight = new Map();
   const lightOf = (i, c = 0) => {
@@ -262,8 +260,8 @@ export function film(sc, cam, plan, r, options = {}) {
   // -- frame by frame --
   const frames = [], end = lead + plan.seconds + r.between(0.5, 1.0), gap = 1 / o.fps, open = gap * o.exposure;
   let sx = 0, sy = 0, eye = 1, share = 0;
-  // how much of the picture's brightness is the light's, when all of it is lit: a light that fills the picture makes
-  // the exposure breathe a lot, a small one in a lit street hardly at all
+  // Estimate the light's share of image brightness in the all-on frame.
+  // A large share causes more exposure change. A small light in a bright scene causes little change.
   const roomLevel = room.reduce((s, v) => s + v, 0) / N, allLit = light.reduce((s, m) => { let v = 0; for (const x of m.values()) { v += x; } return s + v; }, 0) / N;
   const sway = allLit / (roomLevel + allLit);
   // grain: bell-shaped numbers drawn once and then picked at random, which is far cheaper than making one a pixel
@@ -275,8 +273,8 @@ export function film(sc, cam, plan, r, options = {}) {
   for (let t = 0; t < end; t += gap) {
     // the hand wanders, pulled back towards where it was
     sx += -sx * gap / 0.6 + r.bell() * o.shake * Math.sqrt(2 * gap / 0.6); sy += -sy * gap / 0.6 + r.bell() * o.shake * Math.sqrt(2 * gap / 0.6);
-    // what the light showed while the shutter was open: often one step, sometimes parts of two. (A light that fades
-    // from one step to the next, taking `fade` seconds over it, shows a mixture for that long.)
+    // Calculate the display during the shutter interval. One exposure can include parts of two steps.
+    // A transition with fade seconds mixes the two steps during the fade.
     const b = stepAt(t), began = b >= 0 ? shown[b] : lead + plan.seconds + o.late;
     const a = o.fade && t - open / 2 < began + o.fade ? (b >= 0 ? b - 1 : shown.length - 1) : stepAt(t - open);
     for (let c = 0; c < colors; c++) { blends[c].set(lightOf(b, c)); }
@@ -319,8 +317,8 @@ export function film(sc, cam, plan, r, options = {}) {
     }
     frames.push(rgb ? { t, lum, rgb, hand: [hx, hy], step: b } : { t, lum, hand: [hx, hy], step: b });
   }
-  // the truth, as the steadied film has it: mapper.js steadies every frame onto the first all-on picture, which the
-  // hand had already moved by then; that is not an error of the map, so it is left out of the reckoning
+  // Use known positions in the first all-on image, which is the decoder's motion reference.
+  // Exclude motion before that frame from the map error.
   return { frames, width: W, height: H, truth, lead };
 }
 
@@ -348,8 +346,8 @@ function eigen(a) {                                              // a symmetric 
   return { values: order.map((i) => A[i][i]), vectors: order.map((i) => V.map((row) => row[i])) };
 }
 
-// One viewpoint: which parts were found, and how far from where they truly are (in pixels, after allowing for the
-// whole picture having been slid by the hand: the middle miss is taken off).
+// Compare the positions in one view with known image positions.
+// Subtract the median offset from camera translation. Report found parts and errors in pixels.
 export function grade2d(view, truth) {
   const miss = [], dx = [], dy = [], long = [];
   let found = 0, visible = 0, ghosts = 0;
@@ -401,8 +399,8 @@ function fit(from, to, mirrored) {
   const miss = turned.map((p, i) => { const d = Math.hypot(...p.map((v, k) => v * size + cb[k] - to[i][k])); sum += d * d; return d; });
   return { R, size, rms: Math.sqrt(sum / n), miss };
 }
-// A 3D answer against the truth. Returns how far out it is as a share of the light's size (middling and worst
-// part), how many parts are within a twentieth of its size, whether it came out mirrored, and how far its "up" leans.
+// Compare the 3D result with known positions.
+// Return typical and maximum errors relative to light size, the count within 5%, reflection status, and vertical tilt.
 export function grade3d(answer, sc) {
   const truth = partPlaces(sc), { size } = middleOf(sc), a = [], b = [];
   answer.points.forEach((p, k) => { if (p) { a.push(p); b.push(truth[k]); } });

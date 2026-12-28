@@ -1,5 +1,5 @@
-// Reads a small 3D model in the .glb form: its triangles, their facing, and the color of each part.
-// Only what such a model of a light needs: one file, plain triangles, no textures, no moving parts.
+// Read triangles, normals, and part colors from one GLB file.
+// This reader supports static triangle models without textures.
 
 export async function loadGlb(url) {
   const res = await fetch(url);
@@ -28,12 +28,12 @@ export async function loadGlb(url) {
     for (const p of mesh.primitives || []) {
       if ((p.mode === undefined ? 4 : p.mode) !== 4 || p.attributes.POSITION === undefined) { continue; }
       let pos = numbers(p.attributes.POSITION, 3), nor = p.attributes.NORMAL === undefined ? null : numbers(p.attributes.NORMAL, 3);
-      if (p.indices !== undefined) {                     // spell the triangles out, corner by corner
+      if (p.indices !== undefined) {                     // Expand the triangles to one entry per corner.
         const idx = numbers(p.indices, 1), flatPos = new Float32Array(idx.length * 3), flatNor = nor ? new Float32Array(idx.length * 3) : null;
         idx.forEach((v, k) => { flatPos.set(pos.subarray(3 * v, 3 * v + 3), 3 * k); if (nor) { flatNor.set(nor.subarray(3 * v, 3 * v + 3), 3 * k); } });
         pos = flatPos; nor = flatNor;
       }
-      if (!nor) {                                        // no facing given: work it out from each triangle
+      if (!nor) {                                        // Calculate a normal for each triangle if the model has none.
         nor = new Float32Array(pos.length);
         for (let t = 0; t + 8 < pos.length; t += 9) {
           const ax = pos[t + 3] - pos[t], ay = pos[t + 4] - pos[t + 1], az = pos[t + 5] - pos[t + 2], bx = pos[t + 6] - pos[t], by = pos[t + 7] - pos[t + 1], bz = pos[t + 8] - pos[t + 2];

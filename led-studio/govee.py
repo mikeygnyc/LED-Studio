@@ -1,19 +1,13 @@
-"""Talking to Govee lights over the home network.
-
-A Govee light only listens to other programs once "LAN Control" has been switched on for it in the Govee Home
-app (in the light's settings; not every model has the switch). After that it is plain UDP on fixed ports:
-
-  4001  a search goes here, to the group address 239.255.255.250 (or straight to one light)
-  4002  where the lights answer: only one program on a computer can listen there at a time
-  4003  commands to a light
-
-Two things are spoken. The first is the part Govee publishes: search, on/off, brightness, one color for the whole
-light, and "how are you set". The second is how programs that sync lights to a screen send a color for every
-section of a light many times a second (the "razer" command). Govee does not document that one; it is used here
-the way the OpenRGB project works it out: switch the mode on, send frames, and the light goes back to what it
-was doing when the mode is switched off, or by itself about a minute after the frames stop.
-
-Nothing here changes how a light is set up. Nothing is stored on a light.
+"""Control Govee lights over the local network.
+Set LAN Control to on in the device settings in Govee Home. Some models do not have this setting.
+UDP port 4001 accepts discovery at 239.255.255.250 or at the address of one light.
+Lights send replies to UDP port 4002. Only one application on a computer can listen there.
+Send commands to UDP port 4003.
+Govee documents discovery, power, brightness, whole-light color, and status requests.
+The "razer" command sends frames with one color for each section, as in OpenRGB.
+Set frame-by-frame mode, then send frames.
+The light restores its previous display when the mode ends or approximately one minute after frames stop.
+The commands do not change the device configuration or store data on the light.
 """
 import base64
 import json
@@ -24,9 +18,9 @@ import time
 
 GROUP = "239.255.255.250"
 SEARCH_PORT, ANSWER_PORT, COMMAND_PORT = 4001, 4002, 4003
-# The most colors ever put in one frame. A frame is one message, and a long one can be more than a light can take:
-# a real H619C strip twice lost its network side (it needed a hard reset) straight after being sent 240 colors,
-# in December 2026. A hundred did it no harm, and is finer than any light seen so far makes use of.
+# Maximum colors in one frame. A long frame can interrupt network access to a light.
+# In December 2026, an H619C strip lost its network connection twice after a frame of 240 colors.
+# It needed a hardware reset. A frame of 100 colors did not cause a failure in the test.
 MOST = 100
 
 _lock = threading.Lock()
@@ -40,7 +34,7 @@ class GoveeError(Exception):
 
 
 def _own_address():
-    """This machine's address on the home network (nothing is sent to find it out)."""
+    """Return the local network address of this computer. Do not send a packet."""
     try:
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         probe.connect(("10.255.255.255", 1))
@@ -52,15 +46,15 @@ def _own_address():
 
 
 def _listen():
-    """Starts listening for the lights' answers, once. Raises GoveeError if another program has the port."""
+    """Open the receive socket once. Raise GoveeError if another application uses the port."""
     global _listener, _send
     with _lock:
         if _listener is not None:
             return
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            # The port is taken for this program alone: shared, some of the lights' answers would go to the other
-            # program and be lost here, with nothing to say why.
+            # Use exclusive access to the port.
+            # If another program shares the port, it can receive replies that this program needs.
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             sock.bind(("", ANSWER_PORT))
@@ -89,7 +83,7 @@ TRACE = None                                        # server.py puts the detaile
 
 
 def said(text):
-    """A line for the detailed log."""
+    """Write a detailed log entry."""
     if TRACE:
         try:
             TRACE(text)
@@ -98,7 +92,7 @@ def said(text):
 
 
 def _packet_words(pt):
-    """What a frame-by-frame message says, for the log."""
+    """Describe a frame message in the log."""
     try:
         raw = base64.b64decode(str(pt or ""))
     except ValueError:
@@ -133,7 +127,8 @@ def _receive():
 
 
 def _collect(address, command, send, seconds, first=True):
-    """Sends with send(), then gathers the answers to one command for a while (or until the first, if first)."""
+    """Call send() and collect replies until the timeout. If first is True, stop after the first reply.
+    """
     _listen()
     answers = []
     entry = (address, command, answers)
@@ -157,7 +152,7 @@ def _collect(address, command, send, seconds, first=True):
 
 
 def command(ip, name, data=None):
-    """Sends one command to a light. Nothing comes back for most of them."""
+    """Send one command to the light. Most commands have no reply."""
     _listen()
     said("Light %s is sent %s: %s" % (ip, name, _packet_words((data or {}).get("pt")) if name == "razer" else json.dumps(data or {})[:200]))
     try:
@@ -168,7 +163,9 @@ def command(ip, name, data=None):
 
 
 def search(seconds=3.0, also=()):
-    """The lights that answer: {address: {"sku", "id", "hard", "soft"}}. also: addresses to ask directly as well."""
+    """Find lights by discovery and directly query the addresses in also.
+    Return a dictionary from address to {"sku", "id", "hard", "soft"}.
+    """
     ask = json.dumps({"msg": {"cmd": "scan", "data": {"account_topic": "reserve"}}}).encode()
 
     def send():
@@ -187,7 +184,7 @@ def search(seconds=3.0, also=()):
 
 
 def how_set(ip, seconds=1.5):
-    """How a light is set right now: {"on", "brightness", "color": (r, g, b)}, or None if it does not answer."""
+    """Read {"on", "brightness", "color": (r, g, b)}, or return None if the light does not reply."""
     answers = _collect(ip, "devStatus", lambda: command(ip, "devStatus"), seconds)
     if not answers:
         return None
@@ -200,7 +197,7 @@ def how_set(ip, seconds=1.5):
         return None
 
 
-# ---------- a color for every section, many times a second ----------
+# Frame-by-frame section colors.
 
 def _packet(kind, payload):
     body = bytes([0xBB]) + struct.pack(">H", len(payload)) + bytes([kind]) + payload
@@ -214,14 +211,15 @@ LIVE_ON, LIVE_OFF = _packet(0xB1, b"\x01"), _packet(0xB1, b"\x00")
 
 
 def frame(colors, blend=True, most=MOST):
-    """One frame: colors is the bytes red, green, blue for each section, in order (at most MOST sections: any more are left off).
-    blend: let the light shade smoothly from each color to the next along its length."""
+    """Build one frame with red, green, and blue bytes for each section in order.
+    Omit sections after MOST. Set blend to interpolate between adjacent colors.
+    """
     count = min(len(colors) // 3, most, 255)             # `most` above MOST only for a light known to take that many
     return _packet(0xB0, bytes([1 if blend else 0, count]) + bytes(colors[:count * 3]))
 
 
 def live_text(packet):
-    """The command that carries a packet, ready to send."""
+    """Build the command that contains the frame packet."""
     return json.dumps({"msg": {"cmd": "razer", "data": {"pt": base64.b64encode(packet).decode("ascii")}}}).encode()
 
 
@@ -230,8 +228,9 @@ def live(ip, on):
 
 
 def live_state(ip, seconds=1.2):
-    """True if the light says it is in the frame-by-frame mode, False if it says it is not, None if it does not
-    say (it is away, or it is a model that does not answer this question)."""
+    """Return True or False if the light reports the frame-by-frame mode.
+    Return None if the light is offline or does not support the status request.
+    """
     answers = _collect(ip, "status", lambda: command(ip, "status"), seconds)
     for _, d in answers:
         try:
@@ -243,18 +242,19 @@ def live_state(ip, seconds=1.2):
     return None
 
 
-# ---------- a color for chosen sections, the way the Govee Home app sets them ----------
-# The app colors a light section by section with packets of its own, each 20 bytes ending in the XOR of the rest.
-# It writes them over Bluetooth, or sends them through Govee's servers in a command called "ptReal"; a light's
-# home network port takes "ptReal" too. Sections go by number, and the light itself turns a number into LEDs.
-# Two forms, read from the app's code (version 7.8.01) in December 2026:
-#   a mask   33 05 15 01 R G B 0 0 0 0 0 m0 m1 m2 m3     bit i of m0 is section i, m1 holds 8 to 15, and so on to 31
-#            (older lights and RGBIC strips; the app's SubModeColor classes)
-#   a list   a count of groups, then for each color: 00 count R G B section section ..., cut into packets that
-#            begin A3 00 01 n 40 (n packets in all), then A3 01 .., A3 02 .., and end with A3 FF ..
-#            (newer lights; the app's MultipleColorStripControllerV1)
-# LED Studio plays effects with frames (above), not with these. They are for lighting one section at a time while
-# finding out how a light is wired, and have not yet been tried on a real light from here.
+# Govee Home section color packets.
+# Each packet has 20 bytes. The last byte is the XOR of the preceding bytes.
+# The app sends packets through Bluetooth or Govee's servers with "ptReal".
+# The light also accepts "ptReal" on the local network. It maps section numbers to LEDs.
+# Version 7.8.01 of the app used two formats in December 2026.
+# - Mask: 33 05 15 01 R G B 0 0 0 0 0 m0 m1 m2 m3.
+#   m0 gives sections 0 to 7. m1 gives 8 to 15. m2 gives 16 to 23. m3 gives 24 to 31.
+#   This is the SubModeColor format for earlier models and RGBIC strips.
+# - List: group count, then 00 count R G B section section ... for each color.
+#   Split the data into packets. Use A3 00 01 n 40 first, then A3 01 .. and A3 02 ... End with A3 FF ...
+#   n is the packet count. This is the MultipleColorStripControllerV1 format for newer models.
+# LED Studio uses these packets for wiring tests. Use frames for effect playback.
+# Hardware behavior of these section packets is unconfirmed.
 
 def _app_packet(body):
     body = bytes(body)[:19].ljust(19, bytes(1))
@@ -265,7 +265,7 @@ def _app_packet(body):
 
 
 def app_mask(rgb, sections):
-    """The packet that gives one color to the sections listed (numbers 0 to 31), the mask way."""
+    """Make a bit-mask packet that sets one color on the specified sections from 0 through 31."""
     mask = [0, 0, 0, 0]
     for i in sections:
         if not 0 <= i < 32:
@@ -275,7 +275,7 @@ def app_mask(rgb, sections):
 
 
 def app_list(groups):
-    """The packets that give colors to sections the list way: groups is [((r, g, b), [section numbers])]."""
+    """Make section-list packets from groups of ((r, g, b), [section numbers])."""
     groups = [(rgb, list(where)) for rgb, where in groups if where]
     value = bytearray([len(groups)])
     for rgb, where in groups:
@@ -292,13 +292,14 @@ def app_list(groups):
 
 
 def app_data(packets):
-    """What the "ptReal" command carries: the packets, each in base64."""
+    """Encode each packet in base64 for the "ptReal" command."""
     return {"command": [base64.b64encode(p).decode("ascii") for p in packets]}
 
 
 def app_read(data):
-    """What "ptReal" data asks of a light's sections: [((r, g, b), [section numbers])], in the order given. For
-    checking the packets above; a packet that is neither form is skipped."""
+    """Decode "ptReal" packets for the packet tests.
+    Return ((r, g, b), [section numbers]) groups in input order. Omit packets in other formats.
+    """
     out, value = [], None
     for text in (data or {}).get("command") or []:
         try:

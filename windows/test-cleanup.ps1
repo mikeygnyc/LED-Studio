@@ -1,4 +1,4 @@
-# Checks updates and file ownership without running the wizard, service, registry, or delayed executable removal.
+# Test updates and file ownership without the installer interface or Windows service. Omit registry access and delayed executable removal.
 $ErrorActionPreference = 'Stop'
 $base = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $name = 'led-studio-fixture-' + [Guid]::NewGuid().ToString('N')
@@ -46,8 +46,8 @@ try {
   [void][IO.Directory]::CreateDirectory($dir)
   $check = $core.GetMethod('InstallFolder')
   if ($check.Invoke($null, @($dir)) -ne $dir) { throw 'Empty folder rejected.' }
-  # Keep-data uninstall in BETA5 predates the marker. Verify the settings,
-  # map and custom effect survive a reinstall without claiming a shared folder.
+  # The BETA5 option to keep data during removal predates the ownership marker.
+  # Check that a new installation keeps settings, maps, and custom effects without claiming a shared folder.
   [string]$legacy = Join-Path $temp 'retained data'
   [void][IO.Directory]::CreateDirectory((Join-Path $legacy 'studio/my-effects'))
   $saved = @{ 'config.json' = '{"controllers":[]}'; 'layout.json' = '{}'; 'studio/my-effects/Personal.js' = '// custom' }
@@ -76,7 +76,7 @@ try {
   [IO.File]::WriteAllText((Join-Path $dir '.led-studio-install'), 'LED Studio')
   if ($check.Invoke($null, @($dir)) -ne $dir) { throw 'Cannot reinstall after keeping data.' }
 
-  # Stable and beta builds may share a base version. Test the same decision the wizard uses.
+  # Stable and beta builds can have the same base version. Use the same version check as the installer.
   $version = $core.GetField('Version').GetValue($null)
   $beta = $core.GetField('Beta').GetValue($null)
   $versions = @(
@@ -102,7 +102,7 @@ try {
     }
   }
 
-  # The .deleted file contains 'fixture'. The update should skip that preset and the already edited one.
+  # The .deleted file lists fixture. Check that the update omits this preset and keeps the edited preset.
   $copy = $core.GetMethod('CopyProgram', [Reflection.BindingFlags]'Static, NonPublic')
   if ($copy.Invoke($null, @($dir)) -ne 1 -or !(Test-Path -LiteralPath (Join-Path $dir 'studio/my-effects/New.js'))) { throw 'Missing new preset.' }
   if (Test-Path -LiteralPath (Join-Path $dir 'studio/my-effects/fixture.js')) { throw 'An update restored a deleted preset.' }

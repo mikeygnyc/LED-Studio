@@ -1,11 +1,11 @@
-// Each tap edits the displayed playlist immediately. Send those snapshots in order, using
-// only the revision returned for our own last write to that same displayed object.
+// Apply each tap to the displayed playlist immediately.
+// Send the snapshots in order with the revision from the last successful write to this playlist.
 export function playlistQueue() {
   let tail = Promise.resolve();
   const stale = new WeakSet();
   return function submit(playlist, snapshot, send) {
     const result = tail.then(async () => {
-      if (stale.has(playlist)) { return null; }  // a failed edit invalidates only this playlist
+      if (stale.has(playlist)) { return null; }  // A failed write invalidates this playlist only.
       const body = JSON.parse(snapshot);
       if (playlist) { body.revision = playlist.revision; }
       // One lost response must not block every later edit in the tab.

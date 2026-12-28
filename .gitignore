@@ -1,4 +1,4 @@
-# What each installation makes for itself: its lights, its map, its effects' rendered copies, its settings
+# Device configuration, maps, rendered effects, and settings from local installations.
 led-studio/config.json
 led-studio/layout.json
 led-studio/layout-backups/
@@ -24,32 +24,32 @@ led-studio/*.json.*.old
 led-studio/studio/my-effects/*.js.*.old
 *.tmp
 
-# Working files kept beside the project
+# Local work files.
 catalogue-audit.html
 catalogue-status.xlsx
 
-# Python leftovers
+# Python cache files.
 __pycache__/
 *.pyc
 
-# Page backups
+# Page backup files.
 *.before-*
 
-# The two downloads, once built. They are published as a release, not kept here.
+# Release packages.
 dist/
 
-# Left over from building the Windows setup program
+# Windows installer build output.
 windows/setup/payload.zip
 windows/setup/icon-preview.png
 led-studio/studio/my-effects/.deleted
 
-# The secure port's own certificate and key, and what phones read of their mapping passes (numbers only)
+# HTTPS certificate and key, and numeric camera pass data.
 led-studio/secure/
 led-studio/map-passes/
 
-# Videos of what the pretend camera films (led-studio/tools/mapper/footage.mjs): made, not kept in the repository
+# Generated simulated camera recordings from led-studio/tools/mapper/footage.mjs.
 fake-camera-footage/
 
-# Pictures of the mapping screens
+# Mapping screen images.
 mapper-screens/
 led-studio-beta-data/

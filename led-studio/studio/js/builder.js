@@ -1,5 +1,5 @@
-// Scene Builder: every scene's lights stand in one room, where each can be moved and turned into place, so the
-// picture matches what you see in person. It is only a picture: nothing here is sent to the lights.
+// Display scene lights at their positions in one room.
+// Position and rotation changes affect the preview only.
 
 import { compile, perspective, lookAt, multiply } from './viewer.js';
 import { createSolids, standing, fillsItself } from './solid.js';
@@ -63,7 +63,7 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrap = (deg) => { const d = ((deg + 180) % 360 + 360) % 360 - 180; return d === -180 ? 180 : d; };
 const tidy = (v) => Math.round(v * 1000) / 1000;
 
-// 3x3 turns, written row by row.
+// 3 × 3 rotation matrices in row order.
 function mul3(a, b) {
   const o = new Array(9);
   for (let r = 0; r < 3; r++) {
@@ -75,19 +75,19 @@ const rotX = (d) => { const c = Math.cos(d * DEG), s = Math.sin(d * DEG); return
 const rotY = (d) => { const c = Math.cos(d * DEG), s = Math.sin(d * DEG); return [c, 0, s, 0, 1, 0, -s, 0, c]; };
 const rotZ = (d) => { const c = Math.cos(d * DEG), s = Math.sin(d * DEG); return [c, -s, 0, s, c, 0, 0, 0, 1]; };
 const turn = (m, v) => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
-// The lights are turned about Z first, then X, then Y (the turn you see from above is always about straight up).
+// Rotate about Z, then X, then Y. The final rotation uses the vertical axis.
 export const turnOf = (p) => mul3(mul3(rotY(p.ry), rotX(p.rx)), rotZ(p.rz));
-// The direction each of the three rotations really turns about, given the other two.
+// Calculate the axis of each rotation after the other rotations.
 const turnAxes = (p) => { const y = rotY(p.ry); return [turn(y, [1, 0, 0]), [0, 1, 0], turn(mul3(y, rotX(p.rx)), [0, 0, 1])]; };
 
-// The range most of the values lie in: a few stray lights must not decide where the middle or the floor is.
+// Use the main range of values so isolated LEDs cannot set the center or floor.
 function span(values) {
   const s = Float64Array.from(values).sort(), n = s.length;
   return n < 10 ? [s[0], s[n - 1]] : [s[Math.floor(n * 0.02)], s[Math.ceil(n * 0.98) - 1]];
 }
 
-// A map's lights as a shape about 1 across, standing on its base at the middle. The map's own axes are kept:
-// x left/right, y up, z depth (drawn the same way round as everywhere else in LED Studio).
+// Normalize map width to approximately one unit. Keep the base at the center.
+// Keep the map axes: x across, y up, and z for depth.
 export function shapeOf(coords, deep) {
   const n = Math.floor(coords.length / 3), xs = [], ys = [], zs = [];
   for (let i = 0; i < n; i++) { xs.push(coords[3 * i]); ys.push(coords[3 * i + 1]); zs.push(coords[3 * i + 2] * (deep || 1)); }
@@ -105,29 +105,28 @@ export function shapeOf(coords, deep) {
   return { unit, n, lo, hi, norm: { cx, y0, cz, across } };
 }
 
-// Lights with no map of their own: a straight row.
+// Use a straight row for lights without a map.
 export function rowOf(count) {
   const n = clamp(count || 1, 1, 4000), coords = [];
   for (let i = 0; i < n; i++) { coords.push(n > 1 ? i / (n - 1) * 2 - 1 : 0, 0, 0); }
   return coords;
 }
 
-// ---------- bending a string ----------
-// A string of lights that has no real map (lights LED Studio could not read a map from, or a Govee strip, whose
-// shape was only picked from a list) can be bent in the Scene Builder to run as the real one does. The bend is a
-// path of points in the string's own space (about one unit across, as shapeOf() leaves a map); the lights are
-// spread evenly along it. It belongs to the arrangement, so saved scenes and effects for the whole scene use it.
+// String paths
+// The Scene Builder can bend an unmapped light string or a Govee strip with a default shape.
+// The path uses points in the local coordinates of the string. Space the LEDs evenly along the path.
+// Saved arrangements and full-scene effects use the same path.
 
-// Can this scene's lights be bent? Not ones with a real map, nor a light drawn as its 3D model.
+// Permit bends only for strings without a measured map or a fixed 3D model.
 export function canBend(scene, mapped, model, source, bend) {
   // Camera maps take precedence over a strip's default straight line.
   if (mapped && source === 'studio' && !(Array.isArray(bend) && bend.length > 1)) { return false; }
   const devices = scene.devices || [];
-  // (not a Govee light with a shape of its own, such as a net over a shrub: it is drawn as it is made)
+  // Keep the original shape of a fixed model such as a Govee net.
   return !model && (!mapped || (devices.length > 0 && devices.every((d) => d.type === 'govee' && !d.shaped)));
 }
 
-// n lights spread evenly along a path, as a shape like shapeOf()'s (with nothing more to scale or centre).
+// Space n lights evenly along the path. The result has the same format as shapeOf().
 export function bentShape(n, path) {
   const lens = [0];
   for (let i = 1; i < path.length; i++) { lens.push(lens[i - 1] + Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1], path[i][2] - path[i - 1][2])); }
@@ -147,12 +146,11 @@ export function bentShape(n, path) {
   return { unit, n, lo, hi, norm: { cx: 0, y0: 0, cz: 0, across: 1 } };
 }
 
-// How far apart a scene's lights are, in metres, when it is a string that can be bent: what its device says (a
-// kind LED Studio knows, or what the Setup Wizard was told), or 8 cm for a string of the usual fairy lights that
-// has no map. 0 when it is not known yet, and then it has to be asked for.
-// How many LEDs each light of a set really is (a strip driven in sections of six LEDs: 6). A bendable string is
-// drawn LED by LED, so that it looks like the thing itself and can be bent at any LED, not only between sections;
-// every LED of a section shows that section's color.
+// Return LED spacing in meters for a bendable string.
+// Use the catalog or Setup Wizard value, or 8 cm for a standard string without a map.
+// Return 0 if the user must supply the spacing.
+// Also give the number of physical LEDs per color section.
+// Draw each LED so a bend can occur between LEDs in one section. All LEDs in a section share its color.
 export const perOf = (scene) => { const d = (scene.devices || [])[0]; return d && d.per > 1 && (scene.devices || []).length === 1 ? Math.min(60, Math.round(d.per)) : 1; };
 
 export function stringGap(scene, mapped) {
@@ -161,12 +159,11 @@ export function stringGap(scene, mapped) {
   return !mapped && devices.every((d) => !d.type || d.type === 'twinkly') ? 0.08 : 0;
 }
 
-// A string of n lights, `gap` apart, lying straight: the path it runs along before anyone has bent it. One unit
-// of a string's own space is a metre, so the string is drawn at its real length.
+// Create a straight path for n lights at interval gap. Use meters for the local coordinates.
 export const straightPath = (n, gap) => { const half = Math.max(1, n - 1) * gap / 2; return [[-half, 0, 0], [half, 0, 0]]; };
 
-// A path made the string's real length: each stretch keeps its direction and its share of the whole. A string
-// does not stretch, so a path that is too long or too short (one drawn before the gap was known) is put right.
+// Scale the path to the physical string length.
+// Keep the direction and the proportion of the total length of each segment.
 export function fitPath(path, n, gap) {
   const want = Math.max(1, n - 1) * gap;
   let total = 0;
@@ -177,7 +174,7 @@ export function fitPath(path, n, gap) {
   return out;
 }
 
-// The shape of a bendable string: along its bend if it has one, else straight; always at its real length.
+// Use the saved path or a straight path at the physical string length.
 export function stringShape(n, gap, bend) {
   return bentShape(n, bend && bend.length > 1 ? fitPath(bend, n, gap) : straightPath(n, gap));
 }
@@ -188,41 +185,40 @@ function nearSegment(px, py, a, b) {
   return Math.hypot(px - a[0] - dx * t, py - a[1] - dy * t);
 }
 
-// How tall a scene's lights are drawn for their width, when LED Studio already knows (shape.js: the height kept
-// with the scene's map, or 1 for lights whose spacing says they are not a tree). Nothing when it does not know.
+// Read the height-to-width ratio from the map.
+// Use 1 if the spacing identifies a light that does not use a tree shape. Omit an unknown ratio.
 export function sceneTall(id, coords, strings, kept) {
   return knownTall(coords, strings, kept);
 }
-// How deep its lights are drawn for their width: a map makes everything as deep as it is wide. 1 for no change.
+// Return the depth-to-width ratio. Use 1 to keep the map depth.
 export function sceneDeep(coords, strings) {
   const worked = proportions(coords, strings);
   return worked ? worked.deep : 1;
 }
-// A place for a scene as it is used: the saved one, except that a scene now known to be flat or to have a Height
-// of its own does not keep the tree's stretch it was first given.
+// Use the saved placement. Remove the original tree height adjustment if the current map is flat or has a set height.
 export function placeFor(saved, o, index, count) {
   const place = saved ? Object.assign({}, saved) : startPlace(o, index, count);
   if (saved && o.tall !== undefined && saved.tall === 2.6) { place.tall = clamp(o.tall, ...LIMITS.tall); }
   return place;
 }
 
-// Where an object stands before anyone has moved it: in a row, left to right, on the floor.
+// Place objects on the floor in a row from left to right before edits.
 export function startPlace(o, index, count) {
   const strings = o.strings, known = o.model && MODELS[o.model];
   return { x: (index - (count - 1) / 2) * 3, y: 0, z: 0, rx: 0, ry: 0, rz: 0, size: known ? known.size : strings ? 1.5 : 1, tall: o.tall !== undefined ? clamp(o.tall, ...LIMITS.tall) : strings && o.mapped ? 2.6 : 1 };
 }
 
-// Loading a kept scene replaces the arrangement in use. If that arrangement has changes that are not kept under any
-// name, they would be lost for good: so it is asked first. True if the scene may be loaded.
+// A saved arrangement replaces the current arrangement.
+// Ask for confirmation if a load would discard unsaved changes. Return True if the load can continue.
 export async function okToLoad(name) {
   let built = null;
-  try { built = await (await fetch('api/builder')).json(); } catch (err) { return true; }      // the load itself will say what is wrong
+  try { built = await (await fetch('api/builder')).json(); } catch (err) { return true; }      // The load operation reports the error.
   if (!built || !built.unsaved) { return true; }
   return ask(`Load "${name}"? The arrangement in the Scene Builder has changes that are not saved as a scene. They will be replaced.`, { yes: 'Load' });
 }
 
-// host: what LED Studio's page lends it. confirmDelete(what) asks before a delete (and for the Preset Protection
-// PIN when that is on); withPin(answer) makes the header that carries the PIN.
+// Studio supplies the host functions. confirmDelete(what) asks the user to confirm deletion and enter a PIN if necessary.
+// withPin(answer) makes the request header.
 export function createBuilder(host) {
   const B = {
     kept: [], current: '', all: [], objects: [], selected: null, mode: 'move', snap: true, grid: 0.5, undo: [], hot: null, drag: null, marker: null,
@@ -235,7 +231,7 @@ export function createBuilder(host) {
   const size = () => { const c = glCanvas(); return [Math.max(1, c.clientWidth), Math.max(1, c.clientHeight)]; };
   const chosen = () => B.objects.find((o) => o.id === B.selected) || null;
 
-  // ---------- the camera ----------
+  // Camera
 
   function view() {
     const c = B.cam, cp = Math.cos(c.pitch);
@@ -256,7 +252,7 @@ export function createBuilder(host) {
       (1 - ((m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / cw * 0.5 + 0.5)) * h];
   }
 
-  // Where a line from the eye through a point on screen meets the level plane at height y.
+  // Find where the viewing ray through a screen point meets the plane at height y.
   function onLevel(mx, my, y) {
     const [w, h] = size(), v = view(), th = Math.tan(FOV / 2);
     const nx = (mx / w * 2 - 1) * th * w / h, ny = (1 - my / h * 2) * th;
@@ -289,14 +285,14 @@ export function createBuilder(host) {
     fitAll();
   }
 
-  // ---------- the lights, as points in the room ----------
+  // Scene light positions
 
   const worldOf = (o, local) => {
     const p = o.place, r = turn(turnOf(p), [local[0] * p.size, local[1] * p.size * p.tall, local[2] * p.size]);
     return [r[0] + p.x, r[1] + p.y, r[2] + p.z];
   };
 
-  // The eight corners of the box around an object, in the room. A flat or single-light object still gets a box to grab.
+  // Return the eight corners of the bounding box. Include a box for a flat object or one LED.
   function corners(o) {
     const pad = 0.04, out = [];
     for (let i = 0; i < 8; i++) {
@@ -325,10 +321,10 @@ export function createBuilder(host) {
         pos[3 * at + 1] = m[3] * lx + m[4] * ly + m[5] * lz + p.y;
         pos[3 * at + 2] = m[6] * lx + m[7] * ly + m[8] * lz + p.z;
         col[3 * at] = shade[0]; col[3 * at + 1] = shade[1]; col[3 * at + 2] = shade[2];
-        big[at] = filled(o) ? 0 : o.model ? 0.55 : few;      // on a model the sections sit close together: small dots; none where the model itself is filled in
+        big[at] = filled(o) ? 0 : o.model ? 0.55 : few;      // Use small points on a model. Hide points when the model supplies the lit surface.
       }
-      // The second light of a section that is two lights (models.js): a dot of its own, straight after the object's
-      // sections, that copies its section's color.
+      // Give the second LED of a two-LED model section a separate point after the regular sections.
+      // Use the color of its section.
       o.twins = [];
       for (const [of, where] of twinsOf(o)) {
         if (!(of < n)) { continue; }
@@ -348,13 +344,13 @@ export function createBuilder(host) {
     gl.bindBuffer(gl.ARRAY_BUFFER, posBuf); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.DYNAMIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, colBuf); gl.bufferData(gl.ARRAY_BUFFER, col, gl.DYNAMIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, sizeBuf); gl.bufferData(gl.ARRAY_BUFFER, big, gl.DYNAMIC_DRAW);
-    // The floor reaches a little past the farthest object.
+    // Extend the floor past the farthest object.
     const reach = B.objects.reduce((r, o) => Math.max(r, Math.abs(o.place.x) + 2, Math.abs(o.place.z) + 2), 6);
     const floor = Math.min(50, Math.ceil(reach));
     if (floor !== B.floor || !gridParts) { B.floor = floor; drawFloor(); }
   }
 
-  // The floor grid: fine lines every grid step, stronger ones every whole unit, and the X and Z lines through the middle.
+  // Draw the floor grid with fine grid lines, stronger unit lines, and the X and Z axes.
   function drawFloor() {
     if (!gl) { return; }
     const f = B.floor, fine = [], whole = [], xLine = [-f, 0, 0, f, 0, 0], zLine = [0, 0, -f, 0, 0, f];
@@ -370,7 +366,7 @@ export function createBuilder(host) {
     gl.bufferData(gl.ARRAY_BUFFER, all, gl.STATIC_DRAW);
   }
 
-  // ---------- drawing ----------
+  // Scene rendering
 
   function draw() {
     const canvas = glCanvas(), over = $('#sb-over');
@@ -409,12 +405,12 @@ export function createBuilder(host) {
     const behind = drawModels();
 
     if (total) {
-      // Lights behind a model are hidden by it: they are tested against the depth the models left, without
-      // writing any of their own (they are glows, and add up).
+      // Test LED points against the depth buffer from the models.
+      // Do not write LED point depth. Their glow colors add together.
       if (behind) { gl.enable(gl.DEPTH_TEST); gl.depthMask(false); }
       gl.useProgram(points);
       gl.uniformMatrix4fv(gl.getUniformLocation(points, 'uMVP'), false, B.mvp);
-      gl.uniform1f(gl.getUniformLocation(points, 'uSize'), 0.03 * h);        // small, as lights are in every other picture
+      gl.uniform1f(gl.getUniformLocation(points, 'uSize'), 0.03 * h);        // Use the same LED point size as other views.
       const aPos = gl.getAttribLocation(points, 'aPos'), aCol = gl.getAttribLocation(points, 'aCol'), aSize = gl.getAttribLocation(points, 'aSize');
       gl.bindBuffer(gl.ARRAY_BUFFER, posBuf); gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, colBuf); gl.enableVertexAttribArray(aCol); gl.vertexAttribPointer(aCol, 3, gl.UNSIGNED_BYTE, true, 0, 0);
@@ -426,15 +422,15 @@ export function createBuilder(host) {
     drawOver(over, dpr);
   }
 
-  // ---------- what each scene is playing, shown on its own lights ----------
-  // Every few seconds each scene is asked what it is playing. An effect that is playing is drawn here for that
-  // scene's lights (a whole-scene effect: for the whole scene, and this scene's part taken) and run on the picture.
-  // It starts when the Scene Builder notices it, so it is not in step with the real lights to the frame.
-  const playing = {};         // scene id -> a successfully drawn animation
+  // Playback preview
+  // Poll each scene for the active effect. Render it for that scene's lights.
+  // For a whole-scene effect, render the complete effect and use this scene's frames.
+  // The preview starts after the poll, so it can differ in phase from the physical lights.
+  const playing = {};         // Scene ID to rendered animation.
   let playTimer = 0, playGeneration = 0, checking = false;
 
   function invalidatePlaying(wholeOnly = false) {
-    playGeneration++;         // don't put a late worker result on a different map or arrangement
+    playGeneration++;         // Discard late worker results after a new map or arrangement.
     for (const [id, p] of Object.entries(playing)) {
       if (!wholeOnly || p.whole) { delete playing[id]; }
     }
@@ -508,11 +504,11 @@ export function createBuilder(host) {
         if (B.visible && generation === playGeneration && anim?.ledCount === (o.lights || o.shape.n) && anim.frameCount > 0) {
           playing[o.id] = { key, whole: together, anim, started: performance.now() };
         }
-      } catch (err) { /* this scene is shown plain */ }
+      } catch (err) { /* Show this scene with its default colors. */ }
     }
   }
 
-  // Lays the colors of what is playing over the plain ones, for this moment.
+  // Apply the active effects to the default colors at the current time.
   function paintPlaying() {
     if (!B.col || !gl) { return; }
     let any = false;
@@ -523,13 +519,13 @@ export function createBuilder(host) {
       if (!p || !p.anim || o.first === undefined) { continue; }
       any = true;
       const a = p.anim, f = Math.floor((performance.now() - p.started) / 1000 * a.fps) % a.frameCount, from = f * a.ledCount * 4;
-      const per = o.per || 1;                              // every LED of a light shows that light's color
+      const per = o.per || 1;                              // All LEDs in a section use its color.
       for (let i = 0; i < a.ledCount; i++) {
         const s = from + 4 * i, w = a.data[s + 3];
         const r = Math.max(16, Math.min(255, a.data[s] + w)), g = Math.max(16, Math.min(255, a.data[s + 1] + (w * 178 >> 8))), b = Math.max(16, Math.min(255, a.data[s + 2] + (w * 111 >> 8)));
         for (let k = 0; k < per; k++) { const at = 3 * (o.first + i * per + k); col[at] = r; col[at + 1] = g; col[at + 2] = b; }
       }
-      o.live = col.subarray(3 * o.first, 3 * (o.first + a.ledCount));        // each section's color now, for the model's own parts
+      o.live = col.subarray(3 * o.first, 3 * (o.first + a.ledCount));        // Current section colors for the model.
       for (const t of o.twins || []) { col[3 * t.at] = col[3 * t.of]; col[3 * t.at + 1] = col[3 * t.of + 1]; col[3 * t.at + 2] = col[3 * t.of + 2]; }
     }
     if (any || B.wasPlaying) {
@@ -539,7 +535,7 @@ export function createBuilder(host) {
     B.wasPlaying = any;
   }
 
-  // Turns the camera's attention to one object, near enough to see it properly (a wall light is small beside a tree).
+  // Center the camera on the selected object. Use its size to set the camera distance.
   function focusOn(o) {
     const c = corners(o), mid = [0, 1, 2].map((a) => c.reduce((sum, p) => sum + p[a], 0) / c.length);
     const far = Math.max(...c.map((p) => Math.hypot(p[0] - mid[0], p[1] - mid[1], p[2] - mid[2])));
@@ -548,11 +544,11 @@ export function createBuilder(host) {
     redraw();
   }
 
-  // The 3D models of the lights that have one, each standing where its object stands. They are solid, so they are
-  // drawn with depth; the lights themselves are then drawn over them as glowing dots.
+  // Draw solid 3D models at their scene positions with depth testing.
+  // Draw the LED glow points after the models.
   function drawModels() {
     const items = B.objects.filter((o) => o.model && solids.ready(o.model)).map((o) => {
-      // The lit parts take their sections' colors: what is playing, or a warm glow when nothing is.
+      // Use the current playback colors or a warm glow if idle.
       const idle = o.away ? [0.42, 0.46, 0.53] : o.id === B.selected ? [1, 0.89, 0.72] : [0.8, 0.66, 0.5];
       const at = standing(o.model, o.place, o.shape.norm, turnOf(o.place));
       return { name: o.model, world: at.world, turn: at.turn, body: o.id === B.selected ? 2.6 : 2.1,
@@ -567,7 +563,7 @@ export function createBuilder(host) {
     if (gl) { solids.want(name, () => { refresh(); redraw(); }); }
   }
 
-  // How long the arrows and how wide the rings are: the same on screen however far the camera is.
+  // Keep the arrow length and ring width constant in screen pixels.
   const reach = () => B.cam.dist * 0.13;
 
   function arrowEnds(o) {
@@ -577,7 +573,7 @@ export function createBuilder(host) {
 
   function ringPoints(o, a) {
     const at = [o.place.x, o.place.y, o.place.z], axis = turnAxes(o.place)[a], r = reach() * 0.8;
-    // Two directions square to the axis, to sweep a circle with.
+    // Use two directions perpendicular to the axis to draw the circle.
     let u = Math.abs(axis[1]) < 0.9 ? [axis[2], 0, -axis[0]] : [0, axis[2], -axis[1]];
     const ul = Math.hypot(u[0], u[1], u[2]); u = u.map((x) => x / ul);
     const w = [axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2], axis[0] * u[1] - axis[1] * u[0]];
@@ -597,12 +593,12 @@ export function createBuilder(host) {
     g.font = '500 12px Geist, system-ui, sans-serif';
     g.textAlign = 'center';
 
-    // Names: the chosen set's first, then the others wherever a name would not sit on top of one already written.
+    // Draw the selected name first. Draw other names only if they do not overlap a visible name.
     const written = [];
     for (const o of B.objects.slice().sort((a, b) => (b.id === B.selected) - (a.id === B.selected))) {
       const on = o.id === B.selected, c = corners(o).map(project);
       if (on && o.bendable) {
-        // A string is marked along its own run (a box round a bent one would take in far more than the string).
+        // Mark a string along its path. A box can include more area than the bent string.
         if (B.mode !== 'bend') {
           g.strokeStyle = 'rgba(244, 245, 246, .38)'; g.lineWidth = 9; g.lineCap = 'round';
           g.beginPath();
@@ -633,7 +629,7 @@ export function createBuilder(host) {
 
     const o = chosen();
     if (o && B.mode === 'bend' && o.bendable) {
-      // The path the string runs along, with a handle on each end and on each bend.
+      // Draw a handle at each path end and at each bend.
       const pts = pathOf(o).map((q) => project(worldOf(o, q)));
       g.strokeStyle = 'rgba(111, 227, 165, .55)'; g.lineWidth = 1.5; g.setLineDash([5, 4]);
       g.beginPath();
@@ -647,7 +643,7 @@ export function createBuilder(host) {
         g.fillStyle = hot ? '#ffffff' : end ? '#6fe3a5' : '#f4f5f6'; g.fill();
         g.lineWidth = 2; g.strokeStyle = 'rgba(8, 9, 10, .85)'; g.stroke();
       });
-      // The light under the mouse, faintly; and the light in hand: one ring, its number, and its arrows off to the side.
+      // Mark the LED under the pointer. Draw the selected LED with a ring, number, and arrows.
       if (B.hot && B.hot.kind === 'bendLight') {
         const p = project(lightPlace(o, B.hot.k));
         if (p) { g.beginPath(); g.arc(p[0], p[1], 8, 0, Math.PI * 2); g.lineWidth = 1.5; g.strokeStyle = 'rgba(244, 245, 246, .55)'; g.stroke(); }
@@ -741,7 +737,7 @@ export function createBuilder(host) {
   const namesOn = () => { try { return localStorage.getItem('led-studio-builder-names') !== '0'; } catch (err) { return true; } };
   const redraw = () => { B.fresh = true; if (!raf && B.visible) { raf = requestAnimationFrame(frame); } };
 
-  // ---------- what is under the mouse ----------
+  // Pointer selection
 
   function handleAt(mx, my) {
     const o = chosen();
@@ -768,7 +764,7 @@ export function createBuilder(host) {
     return best;
   }
 
-  // The object whose lights are nearest the mouse; failing that, the one whose box the mouse is inside.
+  // Select the object with an LED nearest the pointer. If none is near, check the bounding boxes.
   function objectAt(mx, my) {
     let best = null, bestD = 16 * 16;
     for (const o of B.objects) {

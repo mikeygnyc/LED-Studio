@@ -17,7 +17,7 @@ const questions = [], requests = [];
 let answer = false;
 const { pickMap, restoreLayout } = runInNewContext([
   section('function reviewMap(', 'async function changeMap('),
-  section('const editHeaders =', '// ---------- 3D map editor'),
+  section('const editHeaders =', 'const editor ='),
   section('async function restoreLayout(', 'function runStrays('),
   '({ pickMap, restoreLayout })'
 ].join('\n'), {
@@ -59,7 +59,7 @@ assert.equal(requests[3].headers['X-Reconnect-Map'], undefined);
 assert.match(questions.at(-1), /Bring back the map/);
 
 const note = {};
-const change = runInNewContext(section('async function changeMap(', '// "Show map"') + '\nchangeMap', {
+const change = runInNewContext(section('async function changeMap(', 'const shownMaps =') + '\nchangeMap', {
   fetch: async () => ({ ok: false, status: 409, json: async () => ({ error: 'Map changed.' }) }),
   loadScenes: async () => {}, $: () => note
 });

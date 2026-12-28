@@ -1,5 +1,5 @@
-// Run with node tools/mapper/recording.mjs. A phone can omit a recorder or video event without firing
-// an error. Exercise those waits with a pretend clock, no camera, no files of film and no network.
+// Run with node tools/mapper/recording.mjs.
+// Simulate missing recorder or playback events without camera access, recording files, or network requests.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 

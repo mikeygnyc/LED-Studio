@@ -4,133 +4,130 @@
 
 ### Performance and playback
 
-- **Twinkly now defaults to 20 FPS**, up from 12. Sorry I missed this one! I recommend starting at 20 FPS, especially for larger scenes.
-- Choose **9, 12, 15, 20, 25, 30 or 40 FPS** for each Twinkly controller. If your lights and WiFi can handle a faster rate, try it on one device at a time.
-- LED Studio checks frame timing. If it detects trouble and a lower setting is available, you’ll see “Frame timing issues detected. Try lowering FPS for this device.”
-- Improved Windows frame scheduling, synchronization between controllers and playback in setups that mix frame rates or RGB and RGBW lights.
-- Speed changes are smoother during playback. Changing FPS preserves the effect’s duration.
-- Better diagnostics help identify failed frame transmissions.
+- The default Twinkly frame rate increases from 12 to 20 frames per second (FPS). Start at 20 FPS, especially for large scenes.
+- For each Twinkly controller, select 9, 12, 15, 20, 25, 30, or 40 FPS. Test a higher frame rate on one controller at a time.
+- LED Studio checks frame timing. If it finds a fault and a lower rate is available, it gives a warning. The warning reads “Frame timing issues detected. Try lowering FPS for this device.”
+- This release improves frame scheduling on Windows. It improves synchronization between controllers and playback with different frame rates or RGB and RGBW lights.
+- Playback speed changes have smoother transitions. A change to the frame rate keeps the effect duration the same.
+- Diagnostic messages identify failed frame transmissions more clearly.
 
 ### Effect Wizard
 
-- **Draw in 2D** lets you paint directly on LEDs. Hide devices that block your view, rotate the scene, snap to an angle and adjust the brush size.
-- Adjust the **projection plane** in the main preview. Rotate or tilt it to sweep a layer across the yard in any direction. Layers that don’t support this show **No plane support**.
-- Favorite the layers you use most. Categories start collapsed, and the layer selection and editing menus are simpler.
+- Use **Draw in 2D** to paint directly on LEDs. You can hide devices, rotate the scene, snap to an angle, and change the brush size.
+- Adjust the projection plane in the main preview. Rotate or tilt the plane to change the direction of a layer. The wizard shows **No plane support** for layers without projection support.
+- Add layers to Favorites. Layer categories start closed. This release simplifies the menus for layer selection and editing.
 
 ### New effects
 
-- **30 outline layers** for windows, doorways and borders. Adjust the border thickness to fit your lights.
-- **30 light curtain layers** with patterns you can resize and skew to fit your display.
-- Use **Shapeable line** to draw arches, rectangles, curves and closed shapes.
+- This release adds 30 outline layers for windows, doors, and borders. Change the border thickness to fit your lights.
+- This release adds 30 light curtain layers. Change the size and skew of the patterns to fit your lights.
+- Use **Shapeable line** to draw arches, rectangles, curves, and closed shapes.
 
-To try the new layers, open **Effect Wizard → Blank → Add layer**. Choose **2D Outline effects** or **2D Light curtains**, then resize or skew the layer in the preview.
+Open **Effect Wizard → Blank → Add layer**. Select **2D Outline effects** or **2D Light curtains**. Change the size or skew of the layer in the preview.
 
 ### Mobile view
 
-- Search for presets beside the category buttons. Filter within categories, Favorites and the playlist view.
-- Scrolling past brightness and speed is less likely to change either slider. Tapping outside the device menu closes it without triggering a preset or button underneath.
-- Open the gear beside a Twinkly device to set its FPS and see playback warnings.
-- Check the current build in the header.
+- Search for presets next to the category buttons. You can filter results in a category, in Favorites, or in the playlist view.
+- Scrolling past the brightness and speed controls is less likely to change a setting. A tap outside the device menu only closes the menu.
+- Tap the gear icon next to a Twinkly device to set its frame rate. Playback warnings also appear there.
+- The header shows the build version.
 
 ### Studio interface
 
-- Find the build version at the bottom of the sidebar.
-- Set each Twinkly controller’s FPS and check its playback warnings under **Devices**.
-- Improved map identification, status messages, effect previews and editing controls.
+- The bottom of the sidebar shows the build version.
+- Open **Devices** to set the frame rate and see playback warnings for each Twinkly controller.
+- This release improves map identification, status messages, effect previews, and editing controls.
 
 ### Devices and mapping
 
-- Improved Twinkly group detection, validation, controller map imports and recovery.
-- Adding or refreshing devices preserves existing camera maps. Compatible older Govee and Hue maps can be recovered.
-- Improved camera startup, cancellation and recording recovery. An older mapping session can no longer overwrite a newer map.
-- Recordings are checked against controller order before playback. LED Studio can recover verified Twinkly controllers that exchange IP addresses.
-- Improved reconnection and authentication. Controllers that refuse live mode no longer receive playback frames.
-- Improved handoff to manufacturer apps and power recovery for Hue and Govee.
-- Adding lights no longer undoes device renames.
+- This release improves Twinkly group detection, validation, controller map imports, and recovery.
+- Device additions and updates keep existing camera maps. LED Studio can recover older Govee and Hue maps if they are compatible.
+- This release improves camera startup, cancellation, and recording recovery. An older mapping session cannot overwrite a newer map.
+- LED Studio checks the controller order of a recording before playback. It can recover verified Twinkly controllers that exchange IP addresses.
+- This release improves reconnection and authentication. LED Studio sends playback frames only to controllers that accept live mode.
+- This release improves the transfer of Hue and Govee control to manufacturer apps and recovery after a power change.
+- Device additions keep existing device names.
 
 ### General fixes
 
-- Delayed imports no longer overwrite newer drafts. Switching selections quickly opens the right effect.
-- Improved playlist editing, scheduling and synchronization, including sleep timers and saving to a sync group.
-- Improved backup and restore reliability. Device edits and LED exclusions follow verified controller identities when addresses change.
-- Improved Windows installation, updates, uninstallation and diagnostic reports.
-- Fixed additional issues with interrupted saves, scene changes and recovery after a restart.
+- Delayed imports keep newer drafts. Rapid changes in selection open the correct effect.
+- This release improves playlist editing, schedules, and synchronization. The changes include sleep timers and saves to a sync group.
+- Backup and restore operations are more reliable. LED Studio uses verified controller identities to keep device edits and LED exclusions when addresses change.
+- This release improves installation, updates, removal, and diagnostic reports on Windows.
+- This release corrects faults in interrupted saves, scene changes, and recovery after a restart.
 
 ## LED Studio v1.392 BETA5
 
-- Add experimental Twinkly Gen 1 support, adapted from [DhKDc’s PR #5](https://github.com/Kloozek09/LED-Studio/pull/5). Select UDP v1, v2 or v3 per device and preserve the selection after a restart.
-- Space out requests to Gen 1 controllers and skip unsupported requests during setup and playback.
-- Offer a temporary cone on first setup when a signed-in Gen 1 controller reports no stored map. Keep existing maps intact on failed refreshes.
-- Reject oversized UDP v1 frames before playing and keep the current streaming protocol during discovery.
+- This release adds experimental support for Twinkly Gen 1 from [DhKDc's pull request #5](https://github.com/Kloozek09/LED-Studio/pull/5). Select UDP v1, v2, or v3 for each device. LED Studio keeps this selection after a restart.
+- LED Studio increases the interval between requests to Gen 1 controllers. It omits requests that the controllers do not support during setup or playback.
+- If a Gen 1 controller reports no stored map at first setup after sign-in, the wizard offers a temporary cone. If a map update fails, LED Studio keeps the existing map.
+- LED Studio rejects UDP v1 frames that exceed the size limit before playback. Discovery keeps the current streaming protocol.
 
 ## LED Studio v1.392 beta4
 
-- Switch devices or scenes with one tap in the mobile menu. Each row has a gear for strand tools.
-- Exclude individual LEDs or ranges in Studio Tools or on your phone. Preview the selection, save it and restore it later.
-- Choose a device or a whole scene inside Map lights. The remote keeps its current selection.
-- Retry stalled camera playback with the same recording. Keep normal recording quality and offer frame-by-frame capture as a manual retry.
-- Connect directly over HTTPS when identifying and pairing Hue bridges to keep the pairing request intact.
-- Show which step failed during Twinkly sign-in and try an alternate verification format on eligible TWPRO500WRLP controllers. Pro support is experimental.
-- Stop mapping when a selected device is unavailable or missing from the camera passes. Skip excluded LEDs when counting lights and estimate gaps within each device.
-- End stalled flash requests and keep a second phone’s mapping session independent. Reject redraws from an older map.
-- Match Studio LED numbers to the exclusion editor, keep exclusions in backups and prevent controller-stored movies from bypassing them in the remote.
-- Show independent connection status for devices with the same name. Restore startup on Python installations without SSL.
+- One tap in the Remote menu changes the device or scene. Each row has a gear icon for the strand tools.
+- Use Studio Tools or the Remote to exclude individual LEDs or ranges. You can preview, save, and restore the selection.
+- If camera playback stops, the Remote tries the same recording again. It keeps the normal recording quality. You can also select frame-by-frame capture for a manual retry.
+- LED Studio uses HTTPS directly to identify and pair Hue bridges. This keeps the pairing request intact.
+- The Setup Wizard shows the step that failed during Twinkly sign-in. It tries a different verification format on compatible TWPRO500WRLP controllers. Twinkly Pro support is experimental.
+- Mapping stops if a selected device is offline or absent from the camera passes. The mapper omits excluded LEDs from the count. It estimates gaps separately for each device.
+- The server ends stalled flash requests. Each phone has a separate mapping session. The server rejects redraw requests from an older map.
+- LED numbers in Studio agree with the exclusion editor. Backups include exclusions. Remote playback of a movie on the controller obeys the exclusions.
+- Devices with the same name have separate connection indicators. LED Studio can start on Python installations without SSL.
 
 ## LED Studio 1.392
 
-- Fixed: changing a preset's settings in mobile view and pressing "Save & Apply" now applies to every device in the sync group, not just the one the phone is showing.
+- **Save & Apply** in the Remote applies changes to a preset on all devices in the sync group.
 
 ## LED Studio 1.391
 
-- Enabled editing the presets native sliders that are found on the studio page in the effects wizard during mobile view allowing for more on the fly customization.
+- You can change the sliders of an Effect Wizard preset in the Remote.
 
 ## LED Studio 1.39
 
-### Being worked on now
+### Planned changes
 
-- Effect wizard revamp to include full support for 2d scenes such as curtains, ropes, etc. 2d maps will work right now but there is no way to draw on them per led to setup static effects or create affects based strictly on that geometry.
-- Language packs for the UI
-- Have a suggestion for the next update? Let me know
+- Add Effect Wizard support for 2D scenes, including curtains and ropes. This release supports 2D maps. It does not support drawing on individual LEDs or effects that use only the 2D geometry.
+- Add language packs for the user interface.
+- Send requests for the next release to the project.
 
 ### New features
 
-- Camera mapping, yes it actually works from the testing I have done, gave it all kinds of scenarios and it handled it pretty well, putting it out in the wild to get more trial and error out of it just remember this is utilizing an experimental custom algorithm. Map your lights with your phone's camera from the mobile view page. This has been untested with govee but I have had pretty great results when testing on twinkly lights in various situations. YOU MAY ENCOUNTER ISSUES, please let me know about them, good or bad i definitely need feedback on this one. During the mapping process no footage is shared or saved: everything is processed locally on your own phone and server and the film data is deleted from your phones temp browser data after a map is generated based off of it. You can also set a brightness to use during mapping, useful depending on your setup and camera as sometimes it's hard to pickup clearly if they are running too bright.
-- The new UI is now in place.
-- Two maps can be logged per scene/device. You can have the controller's map created with your vendors software and LED Studio's own map logged at the same time. You can cycle between both and pick which one to use on the Devices page.
-- "Refresh map from controller" button on the Devices page.
-- QR codes for the phone addresses, on the Mobile view page and at the end of the Setup Wizard to save you from having to type in the IP manually.
-- Separate "Standard Address" and "Mapping Address" (secure https, needed for the camera during mapping)
-- Remove every scene and start over without reinstalling. Previously it forced you to retain at least one scene/device.
-- Warm white on a Kelvin scale (2000 K to 6500 K) for RGBW lights: a "W" button on any layer color that uses the white LED
+- Use a phone camera to map lights from the Remote. Camera mapping is experimental. Tests used Twinkly lights in different conditions. The project had yet to test Govee camera mapping at this release. Report the results of your tests.
+- The phone processes camera footage locally. It removes the temporary browser data after it makes the map. The server receives map data. Set the light brightness for the pass if the camera does not get a clear image.
+- This release adds the new user interface.
+- Each scene or device can store the manufacturer map and an LED Studio map. Select the active map on the **Devices** page. Select **Refresh map from controller** to update the manufacturer map.
+- **Mobile view** and the last page of the Setup Wizard show QR codes for the Remote. **Standard Address** and **Mapping Address** are separate. Camera mapping requires the HTTPS address.
+- You can remove all scenes and start again without a new installation.
+- For RGBW lights, the **W** button on a layer color sets the white LED from 2000 K to 6500 K.
 
 ### Effects and the Effect Wizard
 
-- New effect: Water Drops, with sliders for water level, how many balls drop and how hard they splash
-- New preset: Wishing Well (gold coins dropping into teal water - utilizes the water drops effect)
-- All 56 original presets now open in the Effect Wizard and can be edited, with their look unchanged. When they were originally created LED Studio didn't have half of the features it has now including the effect editor so you were unable to edit these, this is resolved now. The original presets are also available as layer effects to stack in your own presets.
-- "Add a layer" categories now fold and unfold.
-- LEDs are drawn %50 larger in every 3D view.
+- **Water Drops** has sliders for the water level, the number of drops, and the splash strength.
+- The **Wishing Well** preset uses Water Drops to show gold coins in teal water.
+- The Effect Wizard can open and edit all 56 original presets. Their original appearance is the same. You can also add them as layers in your presets.
+- The categories in **Add a layer** can open and close.
+- The 3D views show LEDs at a size 50% larger than before.
 
 ### Setup and devices
 
-- First-launch notice explaining how LED Studio works and basic requirements.
+- At first launch, LED Studio shows its function and system requirements.
 
 ### Networking and reliability
 
-- The server only answers to its own address and home-network names (protects against a malicious web page reaching it); extra names can be added on the Advanced page
-- Clear start-up message when LED Studio is already running or another program has the port
-- Effects draw with far less network traffic: the browser keeps the effect engine and stops re-downloading it for every effect
+- The server accepts requests for its own address and names on the local network. This limits access from other web pages. Add other permitted names on the **Advanced** page.
+- The startup message identifies a running LED Studio instance or a port in use by another program.
+- The browser keeps a copy of the effect engine for use with other effects. This decreases network traffic.
 
 ### Fixes
 
-- Mapped lights being displayed at incorrect scales/aspect ratios. Previously the server would draw the visuals for the first time while depending on resolution and aspect sizes from the browser causing maps to look squished.
-- Scene height being lost after re-reading the map from the controller
-- Text cut off in the Playlists drop-down
-- The Setup Wizard on the studio page could be closed mid-save, leaving the page out of date
-- Use Favorites as a playlist source
-- Designs redraw themselves in the background after a new map, even if the page is refreshed
-- Use LED Studio before setting up any lights: it runs on an example tree until you add your devices. You were previously forced to add a device before exploring the app.
-- Clearer text throughout the app, most of the fluff has been removed
-- Overall decluttered UI layouts. For example the effect wizard doesn't have a mile of things to scroll through anymore.
-- Scene pill at the top no longer stretches when no lights are set up
-- Various minor coding fixes
+- The first render no longer uses the browser resolution or aspect ratio to set the scale of a light map.
+- A map update from the controller keeps the scene height.
+- The playlist menu shows text that it previously cut off.
+- The Setup Wizard stays open until a save completes. The page shows the saved settings.
+- You can use Favorites as a playlist source.
+- LED Studio renders designs again in the background after a map update. A page refresh does not stop the render.
+- An example tree lets you use LED Studio before you add lights.
+- This release simplifies interface text and reduces the length of pages such as the Effect Wizard.
+- The scene control keeps its normal width when the configuration has no lights.
+- This release includes other minor code fixes.

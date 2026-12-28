@@ -1,5 +1,5 @@
-// Both pages send one complete design. Keeping the frames binary also keeps large shows
-// out of JSON. The server does the controller-specific colour conversion once.
+// Send one complete design from either page.
+// Send frames in binary format to limit payload size. The server converts colors for the controllers once.
 export async function publishDesign(path, scene, layout, design, animation, preview, roomMark = '', redrawBy = '', signal) {
   if (!scene || !layout.revision) { throw new Error('Reload the map and try again.'); }
   let rgb = '';

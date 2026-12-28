@@ -1,6 +1,5 @@
-# Keep every file byte-for-byte as it is: the mapping files are compared by checksum and the
-# server scripts are copied straight to Linux, so no line-ending conversion.
+# Keep the original line endings. Map checksums and direct copies of Linux scripts require the original bytes.
 * -text
 
-# Kept out of the "Source code" archives GitHub makes for a download: the README's pictures.
+# Exclude README images from GitHub source archives.
 docs export-ignore

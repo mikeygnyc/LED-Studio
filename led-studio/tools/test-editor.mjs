@@ -151,7 +151,7 @@ for (const switchEditor of [true,false]) {
 }
 host.showing=()=>false;
 const app=readFileSync(new URL('../studio/js/app.js',import.meta.url),'utf8');
-const removeSource=app.slice(app.indexOf('async function removedEffect('),app.indexOf('// ---------- the Effect Wizard ----------'));
+const removeSource=app.slice(app.indexOf('async function removedEffect('),app.indexOf('const wizard = createWizard('));
 const original={name:'Test',mine:true,id:'my:Test'};
 const state={current:original,mine:[other],code:'old',original:'old'};
 const waiting = new Map([['Test', {}], ['Other', {}]]);
@@ -186,9 +186,9 @@ assert.equal(state.code,'edited');
     editSession:{source:'script',seconds:4},settings:[{type:'slider',paramName:'brightness',defaultValue:10}]};
   const edit = runInNewContext([
     'let worker,runTimer,rerunTimer,runId=0; function runTool(){renderSettings(false);}',
-    section('async function publishCurrent(', '// ---------- categories:'),
-    section('function toolSettings()', '// "Fix stray lights"'),
-    section('async function selectEffect(', '// ---------- the real tree ----------'),
+    section('async function publishCurrent(', 'const cats ='),
+    section('function toolSettings()', 'const LED_SPACING_CM ='),
+    section('async function selectEffect(', 'const tree ='),
     '({renderSettings,selectEffect,publishCurrent,publishSoon})'
   ].join('\n'), {
     $,state,publishing,tree:{},scenes:{list:[{id:'a',setup:true}]},TRANSITION_KINDS:[{name:'Fade'},{name:'Wipe'}],
@@ -238,7 +238,7 @@ assert.equal(state.code,'edited');
     const publishing = {pending:new Map()};
     return runInNewContext([
       section('const RETURN_KEY','async function returnToScreen'),
-      section('async function publishCurrent(', '// ---------- categories:'),
+      section('async function publishCurrent(', 'const cats ='),
       section('function editorTiming(', 'function rerunSoon('),
       '({state,publishing,switchScene,publishCurrent,resumeScriptUpdates})'
     ].join('\n'), {
@@ -279,7 +279,7 @@ assert.equal(state.code,'edited');
   let release;
   const waiting = new Promise(resolve=>{release=resolve;});
   const state={code:'',original:''};
-  const select=runInNewContext(app.slice(app.indexOf('async function selectEffect('),app.indexOf('// ---------- running an effect'))+'selectEffect',{
+  const select=runInNewContext(app.slice(app.indexOf('async function selectEffect('),app.indexOf('function setStatus('))+'selectEffect',{
     $,state,tree:{},publishing:{pending:new Map()},runId:0,closeEditor:noop,showPage:noop,renderEffectCats:noop,
     leaveRoom:noop,run:noop,document:{body:{classList:{toggle:noop}}},updateDirty:noop,compositionOf:()=>null,
     fetch:async url=>({ok:true,text:async()=>{if (url.startsWith('A?')) {await waiting;}return url[0];},json:async()=>[]})
@@ -301,7 +301,7 @@ await wizard.open(entry,{...comp,room:true});
 await new Promise(resolve=>setImmediate(resolve));
 let finishMove;
 const savingMove=new Promise(resolve=>{finishMove=resolve;});
-const showPage=runInNewContext(app.slice(app.indexOf('function showPage('),app.indexOf('// ---------- My effects:'))+'showPage',{
+const showPage=runInNewContext(app.slice(app.indexOf('function showPage('),app.indexOf('const thumbs = new Map('))+'showPage',{
   $,document,ui:{page:'builder'},tree:{previewing:false},state:{},shows:{hidden:noop},wizard,
   builder:{hidden:()=>savingMove,takeMoved:()=>true},rearranged:noop
 });

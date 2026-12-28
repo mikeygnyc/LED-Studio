@@ -58,7 +58,7 @@ assert.deepEqual([renders, loads, claims, new Set(uploads).size], [4, 4, 54, 51]
 const cats = { categories: ['A', 'B'], effects: { Snow: ['A'] }, revision: 0 };
 const writes = [];
 let fail = false;
-const save = runInNewContext(part('let categorySave =', '// The row of categories') + 'saveCats', {
+const save = runInNewContext(part('let categorySave =', 'function renderCatRow(') + 'saveCats', {
   cats, loadCats: async () => {},
   fetch: async (_, options) => {
     const data = JSON.parse(options.body);

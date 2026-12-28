@@ -166,7 +166,7 @@ let layoutReads = 0, publishes = 0, edits = 0, nextLayout;
 const workers = [], state = { sceneId: 'a', editSession: {}, current: { mine: true }, settings: saved, fps: 12 };
 const session = runInNewContext([
   section('async function refreshRates(', 'function frameRatePicker('),
-  section('function run(keepSettings', '// ---------- settings ----------'),
+  section('function run(keepSettings', 'function parseHex('),
   'let cardRoom, rerunTimer, runTimer, worker, runId = 0;',
   '({ refreshRates, run, rerunSoon })'
 ].join('\n'), {

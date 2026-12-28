@@ -1,25 +1,20 @@
-"""The order a shaped light's LEDs are wired in: the usual orders, and finding which one a real light has.
-
-A light with a shape of its own (a net over a shrub, a net on a wall, a cone tree, a curtain) is described in the
-model info database by its "layout". Here each of its LEDs has a SPOT: a fixed number for a place on the light,
-whatever order the LEDs are wired in.
-
-  dome   strand * per_strand + k            k = 0 at the hub on top, per_strand - 1 at the rim
-  cone   strand * per_strand + k            k = 0 at the top of the strand; then the star's LEDs, strands * per_strand on
-  grid   column * rows + row                column 0 at the left, row 0 at the top
-  icicle the drops one after another from the left, each from its top LED down (drops are of different lengths)
-
-A WIRING is the list of spots in the order the light's own wire reaches them: wiring[0] is the spot of the first
-LED, and so on. Makers do not publish it, and the light's maker's app never needs it (the light itself turns a
-section number into LEDs), so it is found by lighting one part of the light at a time and having someone who can
-see the light say where that part is (the Setup Wizard's "Find the order on the light"; solve() below).
-
-Nothing here talks to a light.
+"""Identify the LED wiring order of a device with a fixed shape.
+The model catalog supplies the layout of a dome, cone, grid, or icicle string.
+Each LED position has a fixed index, independent of the wiring order.
+- Dome and cone use strand * per_strand + k. k is 0 at the top.
+- Dome k is per_strand - 1 at the rim. Cone star positions follow the strand positions.
+- Grid uses column * rows + row. Column 0 is at the left. Row 0 is at the top.
+- Icicle positions go through the drops from the left, from top to bottom in each drop.
+A wiring list gives the position indices in wire order. wiring[0] is the first LED on the wire.
+The manufacturer app can use section numbers without the wiring order. The light translates them into LED positions.
+In the Setup Wizard, select Find the order on the light to test each section.
+Select the position that lights up. solve() uses the selections to identify the order.
+This module does not send requests to the light.
 """
 import math
 
-# Strands are taken round the light in one of two directions. Seen from above (as the wizard's map shows a dome
-# or a cone), strand numbers run clockwise.
+# Use clockwise strand numbers in the top view of a dome or cone.
+# The wire can go in either direction around the light.
 WAYS = ((1, "", "clockwise seen from above"), (-1, "-anticlockwise", "anticlockwise seen from above"))
 
 DOME = (("snake-from-rim", "Strand by strand, zig-zag: up the first strand from the rim, down the next"),
@@ -43,13 +38,14 @@ CORNERS = (("", "top left", False, False), ("-from-right", "top right", True, Fa
 
 
 def drops(form):
-    """How many LEDs each drop of an icicle string has, from the left: its "pattern" of lengths, over and over."""
+    """Return the LED count of each icicle drop, from the left. Repeat the length pattern as necessary.
+    """
     pattern = [max(1, int(n)) for n in (form.get("pattern") or [5])]
     return [pattern[d % len(pattern)] for d in range(max(1, int(form["drops"])))]
 
 
 def count(form):
-    """How many LEDs (spots) a layout has."""
+    """Return the LED position count for the layout."""
     if form["shape"] == "icicle":
         return sum(drops(form))
     if form["shape"] == "grid":
@@ -59,11 +55,11 @@ def count(form):
 
 
 def spots(form, grid=None):
-    """Where each spot is: [(x, up, z)], in the layout's own measure (it is fitted to LED Studio's map afterwards)."""
+    """Return (x, height, z) coordinates in layout units. The setup code converts them to map units."""
     places = []
     if form["shape"] == "icicle":
-        # A line along the top with drops hanging from it, of different lengths; the distance from drop to drop
-        # (across) and from LED to LED down a drop from the database, else even.
+        # Place drops of different lengths below the top line.
+        # Use catalog spacing for the drops and LEDs. If spacing is unknown, use equal intervals.
         try:
             across, down = float((grid or {}).get("across") or 1), float((grid or {}).get("down") or 1)
         except (TypeError, ValueError, AttributeError):
@@ -73,8 +69,8 @@ def spots(form, grid=None):
                 places.append((d * across, -(k + 1) * down, 0.0))
         return places
     if form["shape"] == "dome":
-        # Strands from a hub at the top down to a rim `rim_deg` round from the top, their LEDs spread evenly along
-        # them; every other strand's LEDs half a step lower, as the knots of the net's diamonds sit.
+        # Place strands from the top hub to the rim at rim_deg from the top.
+        # Space the LEDs evenly along each strand. Offset alternate strands by half the LED spacing for the diamond pattern.
         strands, per = max(3, int(form["strands"])), max(1, int(form["per_strand"]))
         rim = math.radians(min(175.0, max(30.0, float(form.get("rim_deg") or 150))))
         for i in range(strands):
@@ -83,9 +79,9 @@ def spots(form, grid=None):
                 angle = rim * (k + 0.5 + 0.5 * (i % 2)) / (per + 0.5)
                 places.append((math.sin(angle) * math.cos(turn), math.cos(angle), math.sin(angle) * math.sin(turn)))
     elif form["shape"] == "cone":
-        # A cone tree: strands staked out round a pole from a hub at the top to a ring on the ground, their LEDs
-        # spread evenly along them, and a star plugged in above the hub (its LEDs round the star's outline, as you
-        # face the tree). Sizes in metres: the whole height with the star, the width at the ground, the star's height.
+        # Place cone strands from the top hub to the ground ring.
+        # Space the LEDs equally along the strands and place star LEDs around the outline in a front view.
+        # Use meters for the full height, ground width, and star height.
         strands, per = max(3, int(form["strands"])), max(1, int(form["per_strand"]))
         topper = max(0, int(form.get("topper") or 0))
         tall, base = float(form["height_m"]), float(form["base_m"])
@@ -101,8 +97,8 @@ def spots(form, grid=None):
             angle = math.pi / 2 - 2 * math.pi * j / topper
             places.append((reach * math.cos(angle), top + star / 2 + reach * math.sin(angle), 0.0))
     else:
-        # Drops hanging side by side, the first at the left, LEDs from the top row down; the distances across and
-        # down from the database, else even.
+        # Place vertical drops in order from the left and LEDs from top to bottom.
+        # Use the catalog spacing, or equal spacing if it is unknown.
         cols, rows = max(1, int(form["columns"])), max(1, int(form["rows"]))
         try:
             across, down = float((grid or {}).get("across") or 1), float((grid or {}).get("down") or 1)
@@ -115,9 +111,11 @@ def spots(form, grid=None):
 
 
 def flat(form, grid=None):
-    """The light as a flat map for the wizard to draw and be clicked on: {"spots": [[across, down], ...]} with both
-    from 0 to 1, "wide" (how many times wider than high to draw it) and what its edges are. A dome or a cone is
-    seen from above: the hub in the middle, the rim or the ground round the edge. A grid is seen from the front."""
+    """Return a flat view of the layout for selection in the Setup Wizard.
+    "spots" contains x and down coordinates from 0 to 1. "wide" gives the width-to-height ratio.
+    The result includes the edges. A dome or cone uses a top view with the hub in the center.
+    A grid uses a front view.
+    """
     out = []
     if form["shape"] == "icicle":
         lengths = drops(form)
@@ -155,10 +153,10 @@ def flat(form, grid=None):
 
 
 def usual(form):
-    """Every usual way a layout's LEDs may be wired: [{"id", "label", "start", "wiring"}]. `start`: the strand the
-    wire begins on, for a round light (which strand that is on the real light is only a matter of how the light is
-    turned, so ids do not carry it). The ids without "-anticlockwise", and a grid's without a corner, are the ones
-    the model info database and the wizard's list of orders use."""
+    """Return the usual wiring orders for the layout as {"id", "label", "start", "wiring"}.
+    For a round light, "start" is the first strand. This position depends on the installation angle.
+    The ID does not include this position. The catalog and wizard use the IDs without "-anticlockwise" or a grid corner.
+    """
     out = []
     if form["shape"] == "icicle":
         lengths = drops(form)
@@ -190,7 +188,7 @@ def usual(form):
     topper = max(0, int(form.get("topper") or 0)) if cone else 0
     star = list(range(strands * per, strands * per + topper))
     for base, words in (CONE if cone else DOME):
-        # which strands run from the top: all, none, or every other one (m: how many strands the wire has done)
+        # Select strands that start at the top: all, none, or alternate strands. m counts preceding strands.
         from_top = (lambda m: True) if base == "from-top" else (lambda m: False) if base in ("from-rim", "from-bottom") \
             else (lambda m: m % 2 == 0) if base == "snake-from-top" else (lambda m: m % 2 == 1)
         for step, tail, way in WAYS:
@@ -211,30 +209,31 @@ def usual(form):
 
 
 def named(form, order):
-    """The wiring an id names (beginning on strand 0), or None."""
+    """Return the wiring order for an ID, starting at strand 0, or None."""
     return next((u["wiring"] for u in usual(form) if u["id"] == order and u["start"] == 0), None)
 
 
 def sound(wiring, total):
-    """Is this a wiring of a light of `total` LEDs: every spot once?"""
+    """Check that the wiring list contains each of the total LED positions exactly once."""
     return (isinstance(wiring, list) and len(wiring) == total and all(isinstance(s, int) and not isinstance(s, bool) for s in wiring)
             and sorted(wiring) == list(range(total)))
 
 
 def runs(total, parts):
-    """Which LEDs along the wire each of `parts` colors goes to, when a light of `total` LEDs is sent fewer colors
-    than it has LEDs: [(first, past the last)]. (As LED Studio shares a frame out: GoveeLight.squeezed.)"""
+    """Divide total LEDs across parts colors in wire order.
+    Return (first, end) for each color, where end is exclusive. See GoveeLight.squeezed.
+    """
     return [(k * total // parts, (k + 1) * total // parts) for k in range(parts)]
 
 
 def solve(form, parts, clicks, tried=()):
-    """Which usual wiring a real light has, from what someone watching it clicked.
-
-    parts: how many colors the light is sent at a time (each lights a run of its LEDs). clicks: [(k, spot)]: with
-    only color k lit, a lit LED was at this spot. tried: ids found before and said to be wrong.
-    {"left": how many usual wirings still fit, "next": the color to light next (None when there is nothing more to
-    ask), "found": {"id", "label", "start", "wiring"} once one is left (or the ones left cannot be told apart by
-    lighting one color; then "others" counts the rest), "none": True when no usual wiring fits the clicks}."""
+    """Identify an installed light's wiring order from LED selections.
+    parts is the number of colors in one frame. One color controls a range of LEDs.
+    Each (k, spot) pair in clicks identifies a lit position for color k. tried lists rejected wiring IDs.
+    "left" counts the compatible orders. "next" gives the next color to show, or None.
+    "found" gives the order if one remains or if one-color steps cannot separate the remaining orders.
+    In the second case, "others" counts the other orders. "none" is True if no order matches.
+    """
     total = count(form)
     parts = max(1, min(int(parts), total))
     spans = runs(total, parts)
@@ -252,9 +251,9 @@ def solve(form, parts, clicks, tried=()):
         return {"left": 1, "next": None, "found": dict(left[0][1], others=0), "none": False}
     if not clicks:
         return {"left": len(left), "next": 0, "found": None, "none": False}      # begin where the wire begins
-    # The color to light next: the one whose worst answer leaves the fewest wirings; among those, the one that
-    # leaves the fewest on average. (Where each color lights a long run, two wirings may share a lit LED whatever is
-    # lit, so no answer is sure to part them; a click on an LED they do not share still does.)
+    # Choose the color that leaves the fewest possible orders in the worst case.
+    # If colors give equal worst cases, select the one with the lowest average number of orders.
+    # With long color ranges, two orders can share lit LEDs for every test. A selection outside their shared range distinguishes them.
     asked = {k for k, _ in clicks}
     best, least = None, (len(left), float(len(left)))
     for k in range(parts):

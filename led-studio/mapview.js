@@ -1,31 +1,26 @@
-// The mobile view's "Map the lights with this phone's camera".
+// Camera mapping in the Remote.
 //
-// The chosen device or scene flashes a short code; the phone films it; from the film it is worked out where every
-// part of every light is (studio/js/mapper.js, which the server also hands out as /mapper.js). One film ("pass")
-// makes a flat map, enough for lights on a wall or along the eaves. Further passes add to it: each keeps every
-// light already found where it is and adds only those not found yet, so a light of an odd shape, or one partly
-// behind something, is filmed from wherever shows the rest. Passes from three or more places round the lights
-// also make a map in 3D. A device pass replaces just its part of the scene's map. LED Studio keeps the old map.
+// The selected device or scene flashes a short code. The phone records and decodes it with /mapper.js.
+// One pass makes a flat map. More passes add positions for LEDs that earlier passes did not find.
+// Three or more views around the lights can also give a 3D map.
+// A device pass replaces only that device's part of the scene map. The server makes a backup of the map.
 //
-// The film is taken by the phone itself, as a recording (MediaRecorder: the phone's own encoder, at the camera's
-// own rate, with nothing done to each frame by this page while it runs). Only when the flashing is over is the
-// recording played back, frame by frame at whatever pace the phone manages, and its frames read. (Taking each
-// frame out of the live camera through a canvas, as this did at first, holds a camera that films sixty frames a
-// second down to five when the phone is warm: that is the fallback now, for a browser that cannot record.)
+// MediaRecorder records from the camera at its native rate. The page does not read frames during capture.
+// After the flash, play the recording to read the selected frames.
+// On a warm phone, live canvas capture decreased a 60 FPS source to 5 FPS.
+// Use live capture if the browser cannot record.
 //
-// The film itself is never kept. The recording is held in the phone's memory until it has been read, which is the
-// moment the flashing stops, and then let go: what is kept of a pass is where each light was found, in numbers.
-// No picture of it is kept or sent anywhere (keepPass); the one shown after a pass is gone with the next screen.
+// Keep the recording in phone memory until the phone decodes it.
+// Release the recording after decoding. Keep numeric LED positions only.
+// keepPass sends no image. The local result image stays until the next screen.
 //
-// A browser lets a page use the camera only over a secure connection, so this needs the server's secure port
-// (server.py, secure.py); from the ordinary address it says where to go instead.
+// The browser requires HTTPS for camera access. The HTTP page gives the address of the secure port.
 //
-// (Fetched afresh with this file every time the mapping screen is opened, by the mark the page puts on this file's
-// address: a phone's mobile view stays open for days, and would otherwise go on mapping with whatever it loaded
-// when it was first opened, whatever has been put right since.)
+// Use the version marker to reload this module and the decoder each time the mapping page opens.
+// This prevents a Remote page open for several days from using an older decoder.
 const FRESH = new URL(import.meta.url).search;
 const { flashPlan, readFilm, packFrame, stackViews, checkViews, solve3d, toLayout, fillGaps } = await import('./mapper.js' + FRESH);
-// Which mapper this is: sent with every pass's data, so that nobody has to guess which one a phone was running.
+// Include the mapper build ID in each pass report.
 const BUILD = '12 Dec, algorithm 2d, playback retry';
 
 const el = (tag, props, ...kids) => {
@@ -74,22 +69,22 @@ const STYLE = `
   #map-sheet a.primary { text-align: center; text-decoration: none; box-sizing: border-box; }
 `;
 
-let open = null;                // the mapper that is showing, if any
+let open = null;                // Current mapping overlay, if open.
 
 export async function openMapper(resume = '') {
   if (open || document.getElementById('map-sheet')) { return; }
-  // (this file's own styles, in place of any an earlier copy of it left)
+  // Replace the styles from an earlier copy of this module.
   const old = document.getElementById('map-style');
   if (old) { old.remove(); }
   document.head.append(el('style', { id: 'map-style', textContent: STYLE }));
   const m = open = { about: null, secure: null, takes: [], stream: null, video: null, alive: true, long: 480,
     memo: new Map(), stamps: 0, session: Math.random().toString(36).slice(2, 10) };
-  // The camera's picture has a place of its own in the sheet, shown or hidden but never taken out of the page: a
-  // phone stops a video that leaves the page, and it stays stopped (frozen on its last picture) when put back.
+  // Keep the camera video element attached when hidden.
+  // A phone can stop the video when the page removes its element.
   m.top = el('div'); m.body = el('div');
   m.noteText = el('span'); m.bar = el('i'); m.barBox = el('div', { className: 'map-bar' }, m.bar);
   m.note = el('div', { className: 'map-over', hidden: true }, m.noteText, m.barBox);
-  m.count = el('div', { className: 'map-count', hidden: true });     // the 3, 2, 1 before a pass, large over the picture
+  m.count = el('div', { className: 'map-count', hidden: true });     // Countdown of 3, 2, 1 over the video.
   m.cam = el('div', { className: 'map-stage', hidden: true }, m.count, m.note);
   m.title = el('h2', { id: 'map-title', textContent: 'Map lights', tabIndex: -1 });
   const closer = el('button', { type: 'button', className: 'closer' });
@@ -105,7 +100,7 @@ export async function openMapper(resume = '') {
   show(m, [el('p', { className: 'hint', textContent: 'Asking the server about the lights…' })]);
   try {
     const asked = await fetch('api/map/targets');
-    if (asked.status === 401) { location.reload(); return; }       // the PIN is wanted again: the reload shows the keypad
+    if (asked.status === 401) { location.reload(); return; }       // Reload to show the PIN keypad.
     if (!asked.ok) { throw new Error(); }
     const [targets, secure] = await Promise.all([asked.json(), fetch('api/secure').then((r) => r.json()).catch(() => ({ port: 0 }))]);
     m.secure = secure;
@@ -182,7 +177,7 @@ function close(m) {
   m.opening?.abort();
   if (m.capture) { m.capture.abort(); }
   stopCamera(m);
-  // (the lights are given back: now, and once more in a moment in case something was still on its way to them)
+  // Release the lights now. Send one more release after a short delay in case a request is still in progress.
   if (m.touched) {
     giveBack(m);
     setTimeout(() => { if (!document.getElementById('map-sheet')) { giveBack(m); } }, 2000);
@@ -192,8 +187,8 @@ function close(m) {
   open = null;
 }
 
-// Replaces what the sheet shows. parts: what to show, in order, CAM standing for the camera's picture (left out,
-// the picture is hidden). buttons: [label, handler, 'primary' | 'ghost', disabled]
+// Replace the overlay content in parts order. CAM shows the camera image. Without CAM, hide the image.
+// Each buttons entry has [label, handler, 'primary' | 'ghost', disabled].
 const CAM = { camera: true };
 function show(m, parts, buttons = []) {
   const at = parts.indexOf(CAM);
@@ -206,9 +201,8 @@ function show(m, parts, buttons = []) {
   m.root.firstChild.classList.remove('map-start');
   camNote(m, '');
   if (at >= 0 && m.video && m.video.paused) { m.video.play().catch(() => {}); }
-  // One tap, one action. A button takes a single tap (the screen it leads to has its own buttons), and none in
-  // the first moment it is on the screen: the second tap of a quick double would otherwise land on whichever
-  // button the first tap put where the old one was.
+  // Accept one tap per action.
+  // Ignore taps immediately after a screen change so a double tap cannot select a new button.
   const shownAt = performance.now(), made = [];
   for (const [label, handler, kind, disabled] of buttons.filter(Boolean)) {
     const b = el('button', { type: 'button', textContent: label, className: kind || 'ghost', disabled: !!disabled });
@@ -221,7 +215,7 @@ function show(m, parts, buttons = []) {
     m.body.append(b);
   }
 }
-// Words over the bottom of the camera's picture ('' for none), with a bar that fills if asked for.
+// Show a message at the bottom of the video. Use an empty string to clear it. A progress bar is optional.
 function camNote(m, text, bar) {
   m.note.hidden = !text;
   m.noteText.textContent = text || '';
@@ -265,7 +259,7 @@ const post = async (m, path, body) => {
 };
 const wait = (seconds) => new Promise((ok) => setTimeout(ok, seconds * 1000));
 
-// ---------- before filming ----------
+// Camera setup
 
 function start(m) {
   const a = m.about;
@@ -279,13 +273,13 @@ function start(m) {
     show(m, [el('p', { textContent: 'The lights have not been set up yet. Set them up in LED Studio on a computer first.' })]);
     return;
   }
-  // The lights flash in colors (three bits of each light's number to a step: a third the length of white, and that
-  // much less time for a hand to drift). How bright is the person's to set, on a screen of its own (brightness).
+  // Each color step carries three bits of the part number.
+  // This decreases the flash time and limits camera motion. The user sets the brightness before recording.
   m.color = true;
-  if (m.level === undefined) { let kept = 0; try { kept = Number(localStorage.getItem('led-map-level')) || 0; } catch (err) { /* private browsing */ } m.level = kept >= 0.05 && kept <= 1 ? kept : 1; }
+  if (m.level === undefined) { let kept = 0; try { kept = Number(localStorage.getItem('led-map-level')) || 0; } catch (err) { /* Storage is unavailable in private browsing. */ } m.level = kept >= 0.05 && kept <= 1 ? kept : 1; }
   m.plan = flashPlan(a.parts, { color: true });
   const seconds = Math.ceil(m.plan.seconds + 2);
-  m.word = a.parts === a.leds ? 'lights' : 'groups of lights';      // what one part is, in words
+  m.word = a.parts === a.leds ? 'lights' : 'groups of lights';      // Label for one part.
   const canFilm = window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
   const what = a.devices.length === 1 ? a.group : `${a.devices.length} devices`;
   const intro = [
@@ -297,13 +291,13 @@ function start(m) {
   if (canFilm) {
     intro.push(el('p', { className: 'map-kept', textContent: 'No footage is shared or saved. Once a map is complete the program processes the data and the footage is deleted, everything is processed locally on your own phone and server.' }));
     show(m, intro, [['Begin mapping', () => camera(m), 'primary'], bright, change]);
-    m.root.firstChild.classList.add('map-start');                    // (its buttons in the middle of the screen, in reach of a thumb)
+    m.root.firstChild.classList.add('map-start');                    // Put the buttons near the middle of the screen for phone access.
     return;
   }
-  // Not a secure page: the browser will not hand over the camera here. Say so, and offer the way to where it will:
-  // Only a choice still present on the secure page can be resumed.
+  // The browser has no camera access on HTTP. Show the secure address.
+  // Resume a device selection only if it still exists on the secure page.
   const port = m.secure && m.secure.port, there = port ? `https://${location.hostname}:${port}${location.pathname}#map=${a.target}` : '';
-  if (m.secure && m.secure.secure) {                              // (already on the secure address: it is the browser that has no camera to give)
+  if (m.secure && m.secure.secure) {                              // The secure page is open but the browser has no available camera.
     show(m, [el('p', { className: 'map-bad', textContent: 'This browser does not give pages the camera. Open this address in the phone\'s own browser.' })], [change]);
   } else if (!there) {
     show(m, [el('p', { className: 'map-bad', textContent: 'No secure port is open on this server, so the camera cannot be used.' })], [change]);
@@ -363,7 +357,7 @@ export function openCamera(signal) {
   });
 }
 
-// Starts the camera, if it is not started. Says so on the screen if it cannot be. Returns whether it is running.
+// Start the camera if necessary. Show an error if startup fails. Return the camera status.
 async function startCamera(m) {
   if (m.video) { return true; }
   show(m, [el('p', { className: 'hint', textContent: 'Starting the camera…' })]);
@@ -392,14 +386,14 @@ async function camera(m) {
   if (await startCamera(m)) { ready(m); }
 }
 
-// How bright the lights are to be while they are mapped: a slider over the camera's picture, with every light lit
-// white at that brightness as it moves, so that it can be set by what the camera makes of it.
+// Show a brightness slider over the camera image.
+// Turn all lights white at the selected level so the user can check the result in the camera.
 async function brightness(m) {
   const canFilm = window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
   if (canFilm && !(await startCamera(m))) { return; }
   const all = bitsOf(m.plan.parts, () => true), slider = el('input', { type: 'range', min: '5', max: '100', step: '5', value: String(Math.round(100 * m.level)) });
   const says = el('span', { textContent: `${Math.round(100 * m.level)}%` });
-  // (the page draws a slider's bar as far as its own --fill says: kept in step with the handle)
+  // Update --fill to match the slider position.
   const fill = () => slider.style.setProperty('--fill', ((slider.value - slider.min) / (slider.max - slider.min) * 100) + '%');
   fill();
   let waiting = 0;
@@ -413,13 +407,13 @@ async function brightness(m) {
     m.level = Number(slider.value) / 100;
     says.textContent = `${slider.value}%`;
     fill();
-    try { localStorage.setItem('led-map-level', String(m.level)); } catch (err) { /* private browsing: for this time only */ }
+    try { localStorage.setItem('led-map-level', String(m.level)); } catch (err) { /* Without storage, apply the value for this session only. */ }
     clearTimeout(waiting);
-    waiting = setTimeout(light, 150);                              // (the lights follow the slider, a moment behind)
+    waiting = setTimeout(light, 150);                              // Send the light level after a short delay.
   });
   show(m, [el('div', { className: 'map-level' }, slider, says), m.video ? CAM : null], [['Done', () => {
     clearTimeout(waiting);
-    if (m.takes.length) { ready(m); return; }                      // (the lights go back to showing how far the mapping has got)
+    if (m.takes.length) { ready(m); return; }                      // Restore the progress display.
     giveBack(m);
     if (m.video) { ready(m); } else { start(m); }
   }, 'primary']]);
@@ -432,17 +426,17 @@ function stopCamera(m) {
   m.stream = null; m.video = null;
 }
 
-// ---------- filming ----------
+// Pass capture
 
-// What the passes kept so far come to, put together: { parts, seen, added, loose } (mapper.js's stackViews).
+// Combine saved passes with stackViews. Return parts, seen, added, and loose.
 const stacked = (m, more) => (m.takes.length || more ? stackViews(more ? [...m.takes, more] : m.takes) : { parts: [], seen: 0, added: [], loose: [] });
 
-// How sure each part is, going by the passes kept so far (and one more, if given): 0 no pass found it (red), 1
-// found, but two passes do not yet agree where it is (yellow), 2 two passes from different places agree (green).
-// (mapper.js's checkViews: { state, counts: [red, yellow, green], marks, pairs })
+// Use checkViews to classify each part across saved passes and an optional extra pass.
+// 0 (red) means no reading. 1 (yellow) means a reading without agreement. 2 (green) means two views agree.
+// The result includes state, counts, marks, and pairs.
 const RED = '#ef4444', YELLOW = '#facc15', GREEN = '#22c55e', SHADES = [RED, YELLOW, GREEN];
 const sureness = (m, more) => checkViews(more ? [...m.takes, more] : m.takes, { memo: m.memo });
-// The wire from its first light to its last as a bar, each stretch in its color: where along the string the gaps are.
+// Show the full string as a bar with confidence colors. Gaps show which parts still need a pass.
 function wireBar(check) {
   const n = check.state.length, canvas = el('canvas', { width: Math.max(300, Math.min(1200, 2 * n)), height: 14, className: 'map-wire' }), c = canvas.getContext('2d');
   for (let k = 0; k < n; k++) { c.fillStyle = SHADES[check.state[k]]; c.fillRect(Math.floor(k * canvas.width / n), 0, Math.ceil(canvas.width / n), 14); }
@@ -453,7 +447,7 @@ function wireKey(check) {
   return el('div', { className: 'map-key' }, item(GREEN, `${check.counts[2]} good`), item(YELLOW, `${check.counts[1]} need another look`), item(RED, `${check.counts[0]} not found`));
 }
 
-// Which parts any of the passes kept so far has found (and one more pass, if given): a true or false for each.
+// Return a Boolean for each part found in the saved passes and any additional pass.
 const foundBy = (m, more) => Array.from({ length: m.plan.parts }, (_, k) => (more ? [...m.takes, more] : m.takes).some((view) => !!view.parts[k]));
 
 function ready(m, problem, offerLive = false) {
@@ -477,7 +471,7 @@ function ready(m, problem, offerLive = false) {
   ]);
 }
 
-// Starting again: the passes are thrown away, and the lights stop showing how far those had got.
+// Clear earlier passes and stop their progress display.
 function restart(m) {
   m.takes = [];
   m.shown = '';
@@ -488,7 +482,7 @@ function restart(m) {
 async function film(m, live = false) {
   show(m, [CAM]);
   m.root.firstChild.classList.toggle('map-filming', true);
-  // Three seconds to get the lights in the picture and the phone still, counted down large over the picture.
+  // Show a three-second countdown to frame the lights and hold the phone stable.
   for (const n of [3, 2, 1]) {
     m.count.hidden = false; m.count.textContent = String(n);
     camNote(m, 'Hold the phone still. Filming starts in…');
@@ -518,26 +512,26 @@ async function film(m, live = false) {
     m.capture = null;
   }
   if (!m.alive) { return; }
-  if (!shot.frames.length) {                                       // (nothing to read, and no picture to show what was found on)
+  if (!shot.frames.length) {                                       // No frames to decode or show in the result.
     reportFailure(m, 'no frames', null, { how: shot.how || '' });
     ready(m, 'The camera gave no pictures of the flashing. Film again.');
     return;
   }
   filmed(m);
   m.reading.textContent = 'Reading the film…';
-  await wait(0.05);                                               // (lets the words show before the sums start)
+  await wait(0.05);                                               // Show the status message before decoding starts.
   if (!m.alive) { return; }
   const told = typeof shot.expect === 'number' ? { expect: shot.expect } : {};
   let view;
   try {
     view = readFilm(shot.frames, shot.width, shot.height, m.plan, told);
-    // Where the first reading looks to have gone astray, try without following the hand. Keep the better one.
+    // If the first decode gives a poor result, try again without camera motion tracking. Keep the better result.
     if (!view.ok || view.shake > 0.04 * Math.max(shot.width, shot.height)) {
       const other = readFilm(shot.frames, shot.width, shot.height, m.plan, { ...told, follow: false });
       if (other.ok && (!view.ok || other.seen > view.seen)) { other.trace.instead = `not following (first: ${view.ok ? view.seen + ' found, steadied by ' + view.shake : view.problem.slice(0, 40)})`; view = other; }
     }
   } catch (err) {
-    // A problem on the optional second reading need not cost the first one.
+    // Keep the first result if the optional second decode fails.
     if (!view || !view.ok) {
       reportFailure(m, 'Film reader failed (' + (err?.name || 'Error') + ')', null, { how: shot.how, frames: shot.frames.length });
       ready(m, 'The film could not be read. Film again.');
@@ -546,12 +540,12 @@ async function film(m, live = false) {
   }
   view.stamp = ++m.stamps;
   if (!view.ok) {
-    // (what a film that could not be read looked like, in numbers: how bright each frame was, and when)
+    // Keep frame brightness and timestamps for diagnosis of a failed pass.
     const curve = shot.frames.map((f) => { let sum = 0, n = 0; for (let q = 0; q < f.lum.length; q += 211) { sum += f.lum[q]; n++; } return [+(f.t - shot.frames[0].t).toFixed(3), +(sum / n).toFixed(1)]; });
     reportFailure(m, view.problem, view, { width: shot.width, height: shot.height, curve, how: shot.how || '' });
   }
-  // One picture is kept of the film, its brightest frame (the lights all on), to show what was found on. Then the
-  // film is let go, at once: nothing holds it after this, on the phone or anywhere.
+  // Keep the brightest all-on frame temporarily to show the detected positions.
+  // Release the rest of the recording immediately.
   let best = shot.frames[0], most = -1;
   for (let j = 0; j < shot.frames.length; j += 2) { let sum = 0; const a = shot.frames[j].lum; for (let q = 0; q < a.length; q += 37) { sum += a[q]; } if (sum > most) { most = sum; best = shot.frames[j]; } }
   const picture = { width: shot.width, height: shot.height, lum: best.lum, count: shot.frames.length };
@@ -561,43 +555,41 @@ async function film(m, live = false) {
   if (m.alive) { result(m, picture, view); }
 }
 
-// The film is over: said and felt at once, so that the phone can be lowered. The camera's picture is put away as
-// well: what is on the screen from here on is not being filmed.
+// Show a message and vibrate when recording ends.
+// Hide the camera image so the user can lower the phone.
 function filmed(m) {
   if (m.over) { return; }
   m.over = true;
-  if (navigator.vibrate) { try { navigator.vibrate(120); } catch (err) { /* not allowed: the words say it */ } }
+  if (navigator.vibrate) { try { navigator.vibrate(120); } catch (err) { /* The page reports that vibration is unavailable. */ } }
   m.reading = el('p', { className: 'hint', textContent: 'Reading the film…' });
   m.replay = el('div', { className: 'map-stage map-clip' });
   show(m, [el('p', { textContent: 'Done filming: you can lower the phone.' }), m.reading, m.replay]);
 }
 
-// Which parts, a bit each, as the server takes them.
+// Encode one bit per part in the server format.
 function bitsOf(parts, which) {
   const bits = new Uint8Array(Math.ceil(parts / 8));
   for (let k = 0; k < parts; k++) { if (which(k)) { bits[k >> 3] |= 1 << (k & 7); } }
   return btoa(String.fromCharCode(...bits));
 }
 
-// The lights themselves show how far the mapping has got, until the next pass: red where no pass has found a
-// light, yellow where one has but two do not yet agree, green where they do. A progress bar to walk along, and
-// to point the camera by. (The server holds it for four minutes at most, and puts back what was playing when the
-// mapping screen is closed.)
+// Show progress on the lights until the next pass.
+// Use red for missing parts, yellow for unconfirmed parts, and green for confirmed parts.
+// The server keeps the display for up to four minutes. It restores playback when the page closes.
 function showOnLights(m, check) {
   const now = Array.from(check.state).join('');
   if (now === m.shown) { return; }
   m.shown = now;
   const body = { r: bitsOf(check.state.length, (k) => check.state[k] < 2), g: bitsOf(check.state.length, (k) => check.state[k] > 0), level: 0.5, seconds: 240 };
   const send = (again) => post(m, 'api/map/show', body).catch(() => { if (again && m.alive && m.shown === now) { setTimeout(() => send(false), 1300); } });
-  send(true);                                                      // (once more if the lights were still busy with the code)
+  send(true);                                                      // Try again if the controller was still in the flash sequence.
 }
 
-// Asks the server to flash the plan, and waits out the flashing with the bar filling: for as long as the lights
-// flash the code and no longer, so that a hand lowered once they are out is not in the film. (The dark step at
-// the code's end is not needed in the film: plan.filmed.) Returns how long that was.
+// Start the flash plan on the server and show progress for plan.filmed seconds.
+// End capture before the last dark step so the user can lower the phone. Return the capture duration.
 async function flashAndWait(m) {
   const colors = m.plan.color, mask = (which) => bitsOf(m.plan.parts, which);
-  m.shown = '';                                                    // (the lights stop showing how far the mapping has got)
+  m.shown = '';                                                    // Stop the progress display before the flash sequence.
   const steps = m.plan.steps.map((s) => (colors
     ? { seconds: s.seconds, r: mask((k) => s.rgb[k] & 1), g: mask((k) => s.rgb[k] & 2), b: mask((k) => s.rgb[k] & 4) }
     : { seconds: s.seconds, lit: mask((k) => s.lit[k]) }));
@@ -610,7 +602,7 @@ async function flashAndWait(m) {
     if (m.alive) { giveBack(m); }
     throw err;
   }
-  // (when the first step is due, by this page's clock: the lights have been taken and stay dark this long first)
+  // Calculate the first step time on the page clock. The lights stay dark during the lead interval.
   m.lead = said.seconds - m.plan.seconds;
   m.codeAt = performance.now() / 1000 + m.lead;
   const total = said.seconds - (m.plan.seconds - m.plan.filmed) + 0.3, began = performance.now();
@@ -621,16 +613,16 @@ async function flashAndWait(m) {
   return total;
 }
 
-// ---------- the film as a recording, read afterwards ----------
+// Video recording and frame extraction
 
-// The kinds of recording to ask for, best first: the phone's own hardware encoder where the browser offers it.
+// Test recording formats in preference order. Use the phone's hardware encoder if available.
 const KINDS = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=h264', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/mp4', 'video/webm'];
 export function canRecord() {
   return typeof MediaRecorder === 'function' && 'requestVideoFrameCallback' in HTMLVideoElement.prototype && KINDS.some((k) => MediaRecorder.isTypeSupported(k));
 }
 
-// A phone can give neither the event we need nor an error. Limit just that wait, never the time spent
-// flashing the lights or reading a film that is still making progress.
+// Set a timeout for a missing recorder event.
+// Do not restrict a flash or frame extraction that still makes progress.
 function mediaEvent(target, event, begin, problem, signal) {
   return new Promise((resolve, reject) => {
     const finish = (err) => {
@@ -652,11 +644,11 @@ function mediaEvent(target, event, begin, problem, signal) {
   });
 }
 
-// Records the camera for as long as `during` takes (it flashes the lights). Returns the recording, held in memory.
+// Record the camera while during() displays the flash code. Return the recording in memory.
 export async function recordClip(stream, during, signal) {
   const kind = KINDS.find((k) => MediaRecorder.isTypeSupported(k));
-  // (what goes wrong with the recorder itself is marked as its own, `recorder`: whoever asked can then film the
-  // other way. What goes wrong in `during`, such as the server refusing to flash, is passed on as it is.)
+  // Mark a recorder failure as recorder so the caller can select live capture.
+  // Pass errors from during() through without a change.
   const own = (text) => Object.assign(new Error(text), { recorder: true });
   let recorder;
   try { recorder = new MediaRecorder(stream, { mimeType: kind, videoBitsPerSecond: 20e6 }); } catch (err) { throw own('The camera could not be recorded.'); }
@@ -672,26 +664,24 @@ export async function recordClip(stream, during, signal) {
     await mediaEvent(recorder, 'stop', () => recorder.stop(), 'Recording did not finish.', signal).catch((err) => { throw own(err.message); });
   } finally {
     // A missing start event or a failed flash must not leave the camera recording on the next pass.
-    if (recorder.state !== 'inactive') { try { recorder.stop(); } catch (err) { /* already stopped */ } }
+    if (recorder.state !== 'inactive') { try { recorder.stop(); } catch (err) { /* Recording already stopped. */ } }
   }
   const clip = new Blob(pieces, { type: recorder.mimeType || kind });
   if (clip.size < 2000) { throw own('The camera gave nothing to record.'); }
-  clip.began = began;                                             // (when it began, by the page's clock)
+  clip.began = began;                                             // Start time on the page clock.
   return clip;
 }
 
-// Plays a recording back and takes its frames as the reader wants them: one every `every` seconds of film, each
-// with its own time in the film, as large as the phone's memory can hold a film of. The recording is stopped
-// while each frame is being taken, so it does not matter how long that takes: no frame is missed for it.
-// options: { colors, every, seconds: about how long the film is, holder: an element on the screen to play it in
-// (a browser only hands out the frames of a video it is showing), progress(share), speed: how fast to play it,
-// from: seconds into the recording before which no frame is wanted }.
+// Play the recording and extract one frame every every seconds of recording time.
+// Use the frame timestamp and a size that fits in phone memory. Pause playback while each frame is copied.
+// options includes colors, every, approximate seconds, holder, progress, speed, and from.
+// The holder supplies a visible video element. from is the earliest time to keep.
 export async function clipFrames(clip, options) {
   const url = URL.createObjectURL(clip), video = el('video', { muted: true, playsInline: true, preload: 'auto' });
   video.setAttribute('playsinline', '');
   options.holder.append(video);
   const frames = [];
-  let W = 0, H = 0, zero = null;                                   // (zero: the recording's own time at its first frame)
+  let W = 0, H = 0, zero = null;                                   // The recording clock starts at zero at its first frame.
   try {
     // Only the size is needed to prepare the canvas. Some phones wait for play() before loading a frame.
     await mediaEvent(video, 'loadedmetadata', () => { video.src = url; }, 'The recording did not load.', options.signal);
@@ -729,9 +719,9 @@ export async function clipFrames(clip, options) {
       const take = (t) => {
         if (t > latest) { last = performance.now(); latest = t; }
         if (zero === null) { zero = t; }
-        if (t - zero < (options.from || 0)) { /* before the dark that leads up to the code: not wanted */ }
+        if (t - zero < (options.from || 0)) { /* Omit frames from before the initial dark interval. */ }
         else if (!frames.length || t - frames[frames.length - 1].t >= options.every - 0.004) {
-          video.pause();                                         // (held on this frame while it is taken)
+          video.pause();                                         // Pause playback while copying this frame.
           c.drawImage(video, 0, 0, W, H);
           frames.push({ t, ...packFrame(c.getImageData(0, 0, W, H).data, W, H, options.colors) });
           if (options.progress) { options.progress(Math.min(1, t / options.seconds)); }
@@ -749,13 +739,13 @@ export async function clipFrames(clip, options) {
       video.addEventListener('ended', end);
       video.addEventListener('error', failed);
       try {
-        video.playbackRate = options.speed || 3;                    // (the frames between those taken go by faster)
+        video.playbackRate = options.speed || 3;                    // Play faster between the frames selected for extraction.
         next();
       } catch (err) { failed(); }
     });
   } finally {
     video.pause(); video.removeAttribute('src'); video.load(); video.remove();
-    URL.revokeObjectURL(url);                                     // the recording is let go here: nothing else holds it
+    URL.revokeObjectURL(url);                                     // Release the recording.
   }
   return { frames, width: W, height: H, zero: zero || 0 };
 }
@@ -770,13 +760,12 @@ async function realFilm(m, live) {
   if (!m.alive) { return { frames: [], width: 0, height: 0 }; }
   filmed(m);
   try {
-    // When the code is due, by the recording's own clock (which starts when the recording began), and from when
-    // the film is wanted: the lights go dark `lead` seconds before the code, having perhaps shown how far the
-    // mapping has got until then. Whatever is before that dark would only mislead the reader, so it is left out.
+    // Convert the expected flash start to the recording clock.
+    // The dark lead interval starts lead seconds before the code. Omit frames before that interval.
     const due = m.codeAt - clip.began, from = Math.max(0, due - Math.max(0.2, m.lead - 0.4));
     const replay = () => clipFrames(clip, { colors: m.plan.color, every: 1 / 20, speed: 2, seconds: m.plan.filmed + due, from,
       holder: m.replay, signal: m.capture.signal, progress: (share) => { m.reading.textContent = `Reading the film… ${Math.round(100 * share)}%`; } });
-    // Try the same film once in a fresh video element. No second flash, and no need to hold still again.
+    // Try the same recording once in a new video element. One flash and one camera pass are sufficient.
     let retried = false;
     const shot = await replay().catch((err) => {
       if (!err.stalled || !m.alive) { throw err; }
@@ -785,7 +774,7 @@ async function realFilm(m, live) {
       return replay();
     });
     shot.how = 'recorded, ' + (clip.type || '?') + ', ' + (clip.size / 1048576).toFixed(1) + ' MB' + (retried ? ', playback retried' : '');
-    // (where in the recording the code is due: the recording's own clock starts when it began)
+    // Expected flash start on the recording clock.
     shot.expect = shot.zero + due;
     if (shot.frames.length < 3 * (m.plan.filmed + 0.6)) { throw new Error(`The recording gave too few pictures to read (${shot.frames.length}).`); }
     return shot;
@@ -794,14 +783,14 @@ async function realFilm(m, live) {
   }
 }
 
-// Films while the lights flash the code: frames from the camera, drawn small and kept as brightness only.
+// Capture camera frames directly during the flash sequence for the live capture fallback.
 async function liveFilm(m) {
   const video = m.video;
   await cameraFrame(video, m.capture.signal);
   const vw = video.videoWidth, vh = video.videoHeight;
-  // The film is taken as large as the camera gives it, as far as the phone can hold a film that size in its memory
-  // until it is read: a dozen frames a second are all the code needs, a frame in colors is packed to one and a half
-  // values a pixel (packFrame), and what still would not fit is filmed a little smaller.
+  // Use the largest frame size that fits in phone memory.
+  // Keep approximately 13 frames per second. packFrame uses 1.5 values per pixel for color.
+  // Decrease the size if the recording would exceed the memory budget.
   const colors = m.plan.color, every = 1 / 13, memory = navigator.deviceMemory || 4;
   const room = (memory >= 8 ? 420 : memory >= 4 ? 300 : 160) * 1048576, long = (m.plan.seconds + 3.2) / every;
   const scale = Math.min(1, Math.sqrt(room / (long * (colors ? 1.5 : 1) * vw * vh))), W = Math.round(vw * scale / 2) * 2, H = Math.round(vh * scale / 2) * 2;
@@ -812,7 +801,7 @@ async function liveFilm(m) {
   // including 0.6 seconds of darkness and the 0.3 seconds at the end of flashAndWait.
   const spacing = Math.max(every - 0.012, (m.plan.filmed + 1) / (limit - 1));
   let on = true, next = 0;
-  m.codeAt = null;   // a previous pass may have used this same camera
+  m.codeAt = null;   // Reuse frame size data from the previous pass if possible.
   const trim = (t) => {
     // While waiting for the controller, retain only a short lead-in. Once it answers, start at the dark.
     const wanted = m.codeAt === null ? t - 0.5 : m.codeAt - Math.max(0.2, (m.lead || 0.6) - 0.4);
@@ -826,13 +815,13 @@ async function liveFilm(m) {
     c.drawImage(video, 0, 0, W, H);
     frames.push({ t, ...packFrame(c.getImageData(0, 0, W, H).data, W, H, colors) });
   };
-  // every frame the camera gives, where the browser says when there is one; else twenty-five times a second
+  // Use video frame notifications if available. Otherwise, check 25 times per second.
   const each = video.requestVideoFrameCallback ? () => { grab(); if (on) { video.requestVideoFrameCallback(each); } } : null;
   const timer = each ? (video.requestVideoFrameCallback(each), 0) : setInterval(grab, 40);
   try {
     const total = await flashAndWait(m);
     trim(performance.now() / 1000);
-    // (a camera that stopped giving pictures part way must not pass for a film that shows nothing)
+    // Treat a camera that stops during capture as an error.
     if (m.alive && frames.length < 4 * total) {
       throw new Error(`The camera gave too few pictures to read (${frames.length} in ${Math.round(total)} seconds). Check that nothing else is using the camera, and film again.`);
     }
@@ -843,11 +832,10 @@ async function liveFilm(m) {
   return { frames, width: W, height: H, how: 'frame by frame', expect: m.codeAt };
 }
 
-// ---------- what a pass came to, sent to the server ----------
+// Pass data for the server
 
-// A pass that could not be read says so to the server too, in numbers and no pictures: what the reader went by
-// (its trace) and how bright each frame was. Enough to tell a film that missed the code from one that shook too
-// much from one in which the lights never flashed, which the words on the screen alone do not.
+// Report a failed pass with the decoder trace and frame brightness only.
+// These values can show a missing sequence, too much camera motion, or lights that did not flash.
 function reportFailure(m, problem, view, more) {
   const body = { version: 1, build: BUILD, failed: true, session: m.session, take: m.takes.length + 1, parts: m.plan.parts, found: [], problem,
     trace: view ? view.trace : null, sync: view ? view.sync : null, code: (m.plan.color ? 'colors' : 'white') + (m.plan.mixed ? ', mixed' : ''), level: m.level || 1,
@@ -855,10 +843,9 @@ function reportFailure(m, problem, view, more) {
   post(m, 'api/map/pass', body).catch(() => {});
 }
 
-// The film is read here on the phone, goes nowhere, and is gone by now. What it came to is sent: where in the
-// picture each part was found and how surely. Numbers only, a few tens of kilobytes, kept by the server beside the
-// scene's other files, so that the map can be worked out again there (tools/mapper/passes.mjs) and a map that
-// came out wrong can be looked into. (There is no film to look into, and no picture: none is ever kept.)
+// Send LED positions and confidence values after local decoding.
+// The server keeps a few tens of kilobytes next to the scene data for tools/mapper/passes.mjs.
+// The phone sends no recording or image.
 function keepPass(m, view) {
   const found = view.parts.filter(Boolean).map((p) => [p.id, +p.x.toFixed(2), +p.y.toFixed(2), +p.weight.toFixed(1), p.pixels]);
   const body = { version: 1, build: BUILD, session: m.session, take: m.takes.length, width: view.width, height: view.height, parts: m.plan.parts, found,
@@ -867,11 +854,11 @@ function keepPass(m, view) {
   post(m, 'api/map/pass', body).catch(() => {});
 }
 
-// ---------- what a film showed ----------
+// Pass results
 
 function result(m, shot, view) {
-  // the film's brightest frame (the lights all on), with a dot where each part was found, in the color of how sure
-  // it now is, and a red ring where a part nobody has found yet ought to be: between its neighbors along the wire
+  // Show the brightest all-on frame with confidence colors at the detected positions.
+  // Show a red ring at each missing part's estimated position between its wire neighbors.
   const best = shot;
   const canvas = el('canvas', { width: shot.width, height: shot.height }), c = canvas.getContext('2d');
   const image = c.createImageData(shot.width, shot.height);
@@ -881,7 +868,7 @@ function result(m, shot, view) {
   let fresh = 0;
   if (view.ok) {
     const size = Math.max(2.2, shot.width / 150);
-    // not found by any pass, but its neighbors along the wire are in this picture: about here
+    // Estimate this missing part from the visible neighbors in wiring order.
     c.strokeStyle = RED; c.lineWidth = Math.max(1, size / 2.5);
     for (let a = 0; a < total; a++) {
       if (!view.parts[a]) { continue; }
@@ -894,7 +881,7 @@ function result(m, shot, view) {
         c.beginPath(); c.arc(x, y, size * 1.2, 0, 6.2832); c.stroke();
       }
     }
-    for (const sure of [1, 2]) {                                     // green over yellow
+    for (const sure of [1, 2]) {                                     // Draw green over yellow.
       view.parts.forEach((part, k) => {
         if (!part || check.state[k] !== sure) { return; }
         c.fillStyle = SHADES[sure];
@@ -902,7 +889,7 @@ function result(m, shot, view) {
       });
     }
     view.parts.forEach((part, k) => { if (part && !before[k]) { fresh++; } });
-    showOnLights(m, check);                                          // (as it stands with this pass counted in)
+    showOnLights(m, check);                                          // Include the new pass in this status.
   }
   const share = view.ok ? view.seen / total : 0;
   show(m, [
@@ -924,10 +911,10 @@ function result(m, shot, view) {
   ]);
 }
 
-// ---------- the map ----------
+// Map output
 
-// A place for every LED, from a place for every part. A light that is sent fewer colors than it has LEDs has a run
-// of LEDs to each part: they are spread along the line from one part's place to the next, as the wire runs.
+// Expand one part position to each LED that uses its color.
+// Space those LEDs along the wire between this part and the next.
 export function ledPlaces(devices, parts) {
   const out = [];
   for (const d of devices) {
@@ -947,7 +934,7 @@ export function ledPlaces(devices, parts) {
       const f = Math.min(mine.length - 1, Math.max(0, (j + 0.5) * mine.length / d.leds - 0.5)), k = Math.min(mine.length - 1, Math.floor(f)), a = mine[k], b = mine[Math.min(mine.length - 1, k + 1)];
       if (!a || !b) { out.push(a || b || null); continue; }
       const apart = Math.hypot(...b.map((v, i) => v - a[i]));
-      // (where the wire jumps, from the end of one strand to the start of the next, an LED stays with its own part)
+      // At a strand boundary, keep each LED with its own part.
       out.push(apart > 3 * usual ? (f - k < 0.5 ? a : b) : a.map((v, i) => v + (b[i] - v) * (f - k)));
     }
   }
@@ -959,25 +946,25 @@ async function finish(m, round) {
   await wait(0.05);
   let layout, words;
   if (round) {
-    // (the lens this phone's camera turned out to have the last time, if it is known: two passes alone hardly say,
-    // and a map from few passes is far steadier for being told)
+    // Use the focal length from the last map if available.
+    // Two passes supply little focal-length data, so a known value improves stability.
     let lensHint = 0;
-    try { lensHint = Number(localStorage.getItem('led-map-lens')) || 0; } catch (err) { /* private browsing */ }
+    try { lensHint = Number(localStorage.getItem('led-map-lens')) || 0; } catch (err) { /* Storage is unavailable in private browsing. */ }
     const answer = solve3d(m.takes, { way: 1, memo: m.memo, ...(lensHint > 0.3 && lensHint < 2.3 ? { lensHint } : {}) });
     if (!answer.ok) { ready(m, answer.problem); return; }
     layout = ledPlaces(m.about.devices, answer.points);
     const rest = answer.parts - answer.found - answer.once;
     const left = answer.left || [], used = m.takes.length - left.length;
-    // (how far round the lights the passes were filmed from, at the widest: with all of them from about one place
-    // there is nothing to tell depth by, and the map's depth is then a guess that changes with every pass)
+    // Use maximum angular separation to check the viewpoints.
+    // Similar views give insufficient depth information and depth can change after each pass.
     const stood = answer.bearings.filter((b) => !isNaN(b));
     let spread = 0;
     for (const a of stood) { for (const b of stood) { spread = Math.max(spread, Math.abs(((a - b + 540) % 360) - 180)); } }
     words = [`${answer.found + answer.once} of ${answer.parts} ${m.word} mapped`, rest ? `${rest} ${m.word} estimated placement` : '',
       left.length ? `Pass ${left.map((v) => v + 1).join(', ')} left out: did not fit the others` : '',
       stood.length >= 2 && spread < 12 ? ['Every pass was filmed from about the same place, so depth is a guess. Move round the lights between passes.', 'map-warn'] : ''];
-    // (a lens found from four passes or more that fit well is worth remembering for the next map)
-    if (answer.built && used >= 4 && answer.miss < 4 * Math.max(1, Math.max(m.takes[0].width, m.takes[0].height) / 640)) { try { localStorage.setItem('led-map-lens', answer.lens.toFixed(3)); } catch (err) { /* private browsing */ } }
+    // Keep the focal length if four or more passes give a good fit.
+    if (answer.built && used >= 4 && answer.miss < 4 * Math.max(1, Math.max(m.takes[0].width, m.takes[0].height) / 640)) { try { localStorage.setItem('led-map-lens', answer.lens.toFixed(3)); } catch (err) { /* Storage is unavailable in private browsing. */ } }
   } else {
     const so = stacked(m), n = m.takes.length, left = m.plan.parts - so.seen;
     layout = ledPlaces(m.about.devices, Array.from({ length: m.plan.parts }, (_, k) => (so.parts[k] ? [so.parts[k].x, -so.parts[k].y, 0] : null)));
@@ -995,7 +982,7 @@ async function thumbnail(layout) {
   return { count: dots.leds.length, xy: dots.xy };
 }
 
-// The map, seen at first from where the first pass was filmed (LED Studio's own first view of it): drag to turn it.
+// Start from the first pass viewpoint. Drag to rotate the map.
 function preview(m, layout, words, failed) {
   const canvas = el('canvas', { width: 600, height: 420 }), c = canvas.getContext('2d'), n = layout.coords.length / 3;
   let turn = 0, drag = null;
@@ -1003,8 +990,8 @@ function preview(m, layout, words, failed) {
     c.fillStyle = '#05070d'; c.fillRect(0, 0, 600, 420);
     const tall = layout.tall, size = Math.min(240, 320 / Math.max(tall, 0.2)), points = [];
     for (let i = 0; i < n; i++) {
-      const x = layout.coords[3 * i], y = layout.coords[3 * i + 1] * tall, z = -layout.coords[3 * i + 2];       // (z: towards the front; a map's own depth grows away)
-      const depth = z * Math.cos(turn) - x * Math.sin(turn);     // towards the eye, which looks from a little above
+      const x = layout.coords[3 * i], y = layout.coords[3 * i + 1] * tall, z = -layout.coords[3 * i + 2];       // World z increases toward the viewer. Map depth increases away from the viewer.
+      const depth = z * Math.cos(turn) - x * Math.sin(turn);     // Use a viewpoint slightly above the lights.
       points.push([300 + size * (x * Math.cos(turn) + z * Math.sin(turn)), 370 - size * y + 0.16 * size * depth, depth, i]);
     }
     points.sort((a, b) => a[2] - b[2]);
@@ -1024,7 +1011,7 @@ function preview(m, layout, words, failed) {
     el('div', { className: 'map-stage' }, canvas),
     failed ? el('p', { className: 'map-bad', textContent: failed }) : null
   ], [
-    ['Use this map', async () => {                                 // (kept, and that is the end of it: the screen closes)
+    ['Use this map', async () => {                                 // Close the mapping screen after the save.
       try {
         const shape = m.about.partial ? undefined : await thumbnail(layout).catch(() => undefined);
         const { merged } = await post(m, 'api/map/save', { coords: layout.coords, tall: layout.tall, shape });
@@ -1038,7 +1025,7 @@ function preview(m, layout, words, failed) {
         return;
       }
       if (m.alive) { close(m); }
-      // (the page behind draws the designs again for the new map: see index.html)
+      // The Remote page renders designs again for the new map. See index.html.
       window.dispatchEvent(new CustomEvent('led-map-kept', { detail: { scene: m.about.scene } }));
     }, 'primary'],
     ['Next pass', () => ready(m), 'ghost'],

@@ -30,7 +30,7 @@ line.fit = { path: { points: [[0, 0], [1, 0]] } };
 const picture = draw([line], room.coords, partsFor(room));
 assert.deepEqual([0, 1, 2, 3].map(i => picture[4 * i]), [0, 0, 255, 255]);
 
-// Run the panel's event handlers without the WebGL view, stubbing only the external calls.
+// Test the panel event handlers without the WebGL view. Substitute functions for external calls.
 const source = readFileSync(new URL('../studio/js/builder.js', import.meta.url), 'utf8');
 const code = (a, b) => {
   const start = source.indexOf(a), end = source.indexOf(b, start);
@@ -47,10 +47,10 @@ const design = { script: '// original', fps: 15, settings: [{ value: 'red' }] };
 const panel = new Function('B', 'fetch', 'Worker', 'load', 'loadRoom', 'deviceData', 'partsFor', 'sliceOf', [
   'let saveTimer = 0; const $ = () => ({ classList: { contains(){}, add(){}, remove(){} } });',
   'const refresh = () => {}, showList = refresh, showFields = refresh, redraw = refresh, drawFloor = refresh, setMode = refresh;',
-  code('const MOVE_KEYS =', '// 3x3 turns'),
-  code('const playing =', '// Lays the colors'),
+  code('const MOVE_KEYS =', 'function mul3('),
+  code('const playing =', 'function paintPlaying('),
   code('function changed()', 'function select(id)'),
-  code('async function setOut(', '// ---------- saved scenes'),
+  code('async function setOut(', 'function popUnder('),
   'return { changed, setOut, flush, playing, watchPlaying, invalidatePlaying };'
 ].join('\n'))(B, async (path, options) => {
   if (path === 'api/builder') {
@@ -159,8 +159,8 @@ assert(!panel.playing.a);
     'let saveTimer=0; const MODELS={}, document={dispatchEvent(){}}, CustomEvent=class {};',
     'const {shapeOf, placeFor, sceneDeep, sceneTall, canBend, stringGap, perOf, stringShape, fitPath} = builder;',
     'const refresh=()=>{}, showFields=refresh, redraw=refresh, drawFloor=refresh, showList=refresh, lookFrom=refresh, setMode=refresh, invalidatePlaying=refresh;',
-    code('const MOVE_KEYS =', '// 3x3 turns'),
-    code('const REACH =', '// A few words under the buttons'),
+    code('const MOVE_KEYS =', 'function mul3('),
+    code('const REACH =', 'function say('),
     code('const places =', 'function select(id)'),
     code('async function load()', 'function shown()'),
     'return {load, remember, undo, changed, flush};'
@@ -206,7 +206,7 @@ console.log('Thin layouts, removal with pending edits, retries, saved choices, r
 
 // A delayed flash reply must not fill the sampler before the code starts. Track frame sizes, never pictures.
 const page = readFileSync(new URL('../mapview.js', import.meta.url), 'utf8');
-const live = page.slice(page.indexOf('async function liveFilm('), page.indexOf('// ---------- what a pass came to'));
+const live = page.slice(page.indexOf('async function liveFilm('), page.indexOf('function reportFailure('));
 async function capture(delay, color, memory, stopped = false) {
   let t = 0, each, peak = 0;
   const plan = flashPlan(600, { color }), budget = (memory === 4 ? 300 : 160) * 1048576;

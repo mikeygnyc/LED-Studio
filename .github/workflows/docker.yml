@@ -1,6 +1,6 @@
-# Main publishes the current beta as both latest and beta. Named releases
-# also get versioned images. A manual rebuild may refresh those images
-# only while the application still matches the release tag.
+# Main publishes the public beta with the latest and beta tags.
+# Named releases get version tags.
+# Rebuild a versioned image manually only if the application still matches the release tag.
 name: Container image
 
 on:
@@ -22,7 +22,7 @@ permissions:
   packages: write
 
 jobs:
-  # Nothing is published unless this passes.
+  # Publish only after this job passes.
   scan:
     uses: ./.github/workflows/scan.yml
     permissions:
@@ -58,8 +58,8 @@ jobs:
           fi
 
   apple-container:
-    # Apple container runs the separate, unprivileged ARM64 image. Keep its
-    # release tag distinct from the standard three-platform image.
+    # Apple container uses a non-root ARM64 image.
+    # Use a different tag for the standard image with three platforms.
     if: needs.versions.outputs.beta != ''
     needs: [scan, versions]
     runs-on: ubuntu-latest
@@ -116,8 +116,8 @@ jobs:
           load: true
           tags: led-studio-beta:test
 
-      # The container is started for real: its pages must answer, the effects that come with it must be in the
-      # data folder, an effect saved in it must land there too, and it must stop promptly when asked.
+      # Start the container and check that the pages reply.
+      # Check that bundled effects and a new effect are in the data folder. Check that shutdown completes.
       - name: Try it out
         run: |
           set -eu
@@ -153,8 +153,8 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
-          # "latest" is only given where the tags below say so: left to itself the action adds it for every tag,
-          # a pre-release's included.
+          # Apply latest only for the tags listed below.
+          # The action applies latest to all tags by default, including pre-release tags.
           flavor: |
             latest=false
           tags: |

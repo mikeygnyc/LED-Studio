@@ -1,17 +1,17 @@
-# LED Studio and the Remote. The latest image follows the public beta on main.
-# For setup and update instructions, see INSTALL-DOCKER.md.
+# The latest image tag gives the current public beta.
+# See INSTALL-DOCKER.md for installation and updates.
 #   docker compose up -d
 services:
   led-studio:
     image: ghcr.io/kloozek09/led-studio:latest
     container_name: led-studio
     restart: unless-stopped
-    # On the host's own network, so that it can find your lights and send to them. This is for a Linux host.
-    # On Docker Desktop (Windows or Mac) take this line out and use the "ports" lines below instead.
+    # Use the Linux host network for device discovery and communication.
+    # On Docker Desktop, remove network_mode and enable the ports entries below.
     network_mode: host
     # ports:
     #   - "8080:8080"
-    #   - "8443:8443"             # the mobile view over https: a phone's camera needs it (mapping the lights)
+    #   - "8443:8443"             # HTTPS for camera mapping in the Remote.
     environment:
       - TZ=Europe/London          # your time zone, so that timers fire at the right time of day
     volumes:

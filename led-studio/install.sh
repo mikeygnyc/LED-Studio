@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Sets the server (LED Studio and the Remote) up to start by itself on this machine: on Linux as a systemd service,
-# on a Mac as a launchd agent. Run it from inside the led-studio folder:
-#   bash install.sh
-# On Linux it asks for your sudo password once, to register the service. To remove it later:
-#   Linux:  sudo systemctl disable --now led-studio && sudo rm /etc/systemd/system/led-studio.service
-#   Mac:    launchctl bootout gui/$(id -u)/com.led-studio.server; rm ~/Library/LaunchAgents/com.led-studio.server.plist
+# Configure automatic startup with systemd on Linux or launchd on macOS.
+# From the led-studio folder, run bash install.sh.
+# On Linux, sudo asks for the password to register the service.
+# To remove the service, use the commands for the platform.
+# Linux:  sudo systemctl disable --now led-studio && sudo rm /etc/systemd/system/led-studio.service
+# Mac:    launchctl bootout gui/$(id -u)/com.led-studio.server; rm ~/Library/LaunchAgents/com.led-studio.server.plist
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
-# Says where the two pages are, once the server is running. $1 is the Python to ask.
+# Show the two addresses after startup. Use $1 as the Python executable.
 addresses() {
   local py="$1" port studio_port ip
   read -r port studio_port <<< "$("$py" "${DIR}/server.py" --show-ports 2>/dev/null || echo "8080 8080")"
-  # This machine's address on the network: the one it would use to reach another network (nothing is sent).
+  # Get the address for the default network route without sending a packet.
   ip="$("$py" -c 'import socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 try:
@@ -86,7 +86,7 @@ EOF
   up=""
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     sleep 1
-    # (LED Studio itself, by the name it answers with: not just anything that has the port)
+    # Check the LED Studio response to identify the service at this port.
     if "${PY}" -c "import http.client, sys
 try:
     c = http.client.HTTPConnection('127.0.0.1', ${STUDIO_PORT:-$PORT}, timeout=2); c.request('GET', '/api/secure')
@@ -110,8 +110,8 @@ fi
 USER_NAME="${SUDO_USER:-$(id -un)}"        # if it was run with sudo, still run the server as you
 PY="$(command -v python3)"
 
-# An installation from before the folder and the service were renamed (they were called tree-remote): take its
-# service away first, so two servers never try to drive the same lights.
+# Remove the earlier tree-remote service before installation.
+# This prevents two servers from controlling the same lights.
 if [ -f /etc/systemd/system/tree-remote.service ]; then
   sudo systemctl disable --now tree-remote || true
   sudo rm -f /etc/systemd/system/tree-remote.service

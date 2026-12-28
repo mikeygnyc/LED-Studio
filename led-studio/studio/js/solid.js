@@ -1,8 +1,6 @@
-// Draws the 3D models of lights that LED Studio knows (models.js), for the Scene Builder and for the Effect
-// Wizard's picture of the whole scene. A model's body is drawn as a shaded solid; its lit parts are filled with
-// the colors of the light's own sections, so the light looks like the thing on the wall and not like a few dots:
-//   panels   a part that is one section (a large light), filled with that section's color
-//   strips   a part cut along its length into sections, a small block for each, as the maker's own app draws them
+// Draw the 3D light models from models.js for the Scene Builder and full-scene preview.
+// Use a shaded solid for the model body. Fill its lit surfaces with section colors.
+// A panel uses one section color. A strip uses one block for each section.
 import { compile, multiply } from './viewer.js';
 import { loadGlb } from './glb.js';
 import { MODELS } from './models.js';
@@ -25,12 +23,12 @@ void main() {
   gl_FragColor = vec4(uColor * mix(0.4 + 0.6 * facing, 1.0, uLit), 1.0);
 }`;
 
-// Does this model fill in its own lights (so that no dots need drawing for them)?
+// Check if the model draws its lit surfaces and can omit LED points.
 export const fillsItself = (name) => !!(MODELS[name] && (MODELS[name].strips || MODELS[name].panels));
 
-// The model -> room matrix for a set of lights standing at `place`, whose map shapeOf() turned into `norm`, turned
-// by `m` (turnOf(place)): model -> the light's map (divide by the model's height) -> the shape about 1 across ->
-// sized, turned and stood in the room, exactly as the lights are. Returns { world (4x4), turn (3x3) }.
+// Calculate the world and rotation matrices for a light model at place.
+// Divide its coordinates by the model height. Use norm and m for scaling and rotation.
+// Return world as a 4 × 4 matrix and turn as a 3 × 3 matrix.
 export function standing(name, place, norm, m) {
   const p = place, k = norm, a = 1 / (MODELS[name].height * k.across);
   const s = [p.size * a, p.size * p.tall * a, p.size * a], b = [-k.cx / k.across * p.size, -k.y0 / k.across * p.size * p.tall, k.cz / k.across * p.size];

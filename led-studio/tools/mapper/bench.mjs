@@ -1,9 +1,9 @@
 // The camera mapping put through its paces on pretend lights (sim.mjs), where the truth is known.
 //
-//   node tools/mapper/bench.mjs geometry      the 3D sums alone, given where each part was seen (no film)
-//   node tools/mapper/bench.mjs flat          one viewpoint: film -> where each part is in the picture
-//   node tools/mapper/bench.mjs round         walking round a light: films -> the light in 3D
-//   node tools/mapper/bench.mjs all           everything; exits 1 if anything falls short of its mark
+// node tools/mapper/bench.mjs geometry      Test 3D geometry with known image positions and no video.
+// node tools/mapper/bench.mjs flat          Decode one camera view.
+// node tools/mapper/bench.mjs round         Make a 3D map from several simulated views.
+// node tools/mapper/bench.mjs all           Run all groups. Exit with code 1 if a case fails.
 //
 // Add  seeds=5  to try each case that many times with different luck, and  only=tree  to pick cases by name.
 import { flashPlan, readFilm, flatMap, solve3d } from '../../studio/js/mapper.js';
@@ -11,7 +11,7 @@ import { SCENES, dice, film, walkRound, standBefore, grade2d, grade3d, seen, EAS
 
 const args = Object.fromEntries(process.argv.slice(3).map((a) => a.split('=')));
 const what = process.argv[2] || 'all', seeds = Number(args.seeds || 3), only = args.only || '';
-// color=1: the code flashed in colors (a third as many steps); gray=1: the numbers in the order of the wire, not mixed up; level=0.4: the lights that much dimmer than full
+// color=1 uses RGB code steps. gray=1 uses sequential Gray codes. level=0.4 uses 40% brightness.
 const CODE = { ...(args.color ? { color: true } : {}), ...(args.gray ? { mixed: false } : {}) }, LEVEL = args.level ? { level: Number(args.level) } : {};
 const failures = [];
 const pad = (s, n) => String(s).padEnd(n), num = (v, d = 1) => (typeof v === 'number' && isFinite(v) ? v.toFixed(d) : String(v));
@@ -99,9 +99,8 @@ function flat() {
       const layout = flatMap(view);
       if (layout.coords.length !== 3 * parts || layout.coords.some((v) => !isFinite(v))) { notes.add('BAD MAP'); }
     }
-    // The mark: nearly every visible part found, the usual miss under 2 pixels (for a long part, under a twentieth of
-    // its length), hardly any part badly out. A cone of wire is seen straight through, so LEDs on its far side sit
-    // behind LEDs on its near side in the picture and some cannot be told apart: it is held to a lower mark.
+    // Find almost all visible parts. Keep the typical error below 2 px, or below 5% of a long part's length.
+    // Permit few large errors. Use lower limits for an open wire cone because front and rear LEDs overlap.
     const hard = name === 'cone';
     if (hard) { notes.add('see-through: lower mark'); }
     // (the rough camera is meant to be worse than anyone would film with: a part in ten may go astray there)

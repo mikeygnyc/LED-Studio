@@ -1,17 +1,13 @@
-// Runs one effect script against the lights' coordinates and returns every frame.
-// Scripts are written against Color, Frame and Led (LED Studio's own files in runtime/, with the names scripts of
-// this kind use). This file supplies the rest of what such a script expects: Animation and defaultStrip. Frames are stored as raw RGBW bytes (no gamma),
-// which is what the on-screen preview wants; gamma is only for the real LEDs.
-// The server sends this file with the script library already joined on in front of it, so that nothing has to be
-// loaded from here (and its Content-Security-Policy can forbid loading anything at all). Served plain, as a file,
-// it fetches the library itself.
+// Run an effect script with the supplied light coordinates and return its frames.
+// Scripts use Color, Frame, and Led from runtime/. This worker supplies Animation and defaultStrip.
+// Return raw RGBW bytes for the preview. The server applies gamma correction for physical LEDs.
+// The server sends the library before the worker script so the policy can block resource loads.
+// If the worker loads as a plain file, it loads the library itself.
 if (typeof Compose === 'undefined') { importScripts('runtime/Color.js', 'runtime/Frame.js', 'runtime/Led.js', 'runtime/Projection.js', 'runtime/Compose.js', 'runtime/LEDPaint.js', 'runtime/FlatEffects.js', 'runtime/Presets.js'); }
 
-// An effect script only needs to do sums and hand back frames. So before any script runs, everything that
-// reaches outside this worker is taken away: the network, loading more code, other workers, storage. A script
-// that came from someone else then cannot call this server, the lights or the internet; the most it can do is
-// draw something ugly. The server also sends this file with a Content-Security-Policy that forbids connections,
-// so the browser refuses them even if something here were missed.
+// Restrict access before an effect script starts.
+// Remove network, code loading, worker creation, and storage APIs from the effect environment.
+// The Content-Security-Policy also blocks connections from the worker.
 (function lockDown() {
   var gone = ['fetch', 'XMLHttpRequest', 'WebSocket', 'WebSocketStream', 'EventSource', 'WebTransport', 'RTCPeerConnection', 'RTCDataChannel',
     'importScripts', 'Worker', 'SharedWorker', 'BroadcastChannel', 'MessageChannel', 'indexedDB', 'caches', 'CacheStorage',
@@ -19,17 +15,17 @@ if (typeof Compose === 'undefined') { importScripts('runtime/Color.js', 'runtime
   var owners = [], o = self;
   while (o && o !== Object.prototype) { owners.push(o); o = Object.getPrototypeOf(o); }
   gone.forEach(function (name) {
-    owners.forEach(function (owner) { try { delete owner[name]; } catch (e) { /* tried below as well */ } });
-    try { Object.defineProperty(self, name, { value: undefined, writable: false, configurable: false, enumerable: false }); } catch (e) { /* already gone */ }
+    owners.forEach(function (owner) { try { delete owner[name]; } catch (e) { /* Apply the same check below. */ } });
+    try { Object.defineProperty(self, name, { value: undefined, writable: false, configurable: false, enumerable: false }); } catch (e) { /* This API is already absent. */ }
   });
 })();
 
 var MAX_FRAMES = 20000;
-var WRAPPER_LINES = 2; // lines new Function() adds before the script body
+var WRAPPER_LINES = 2; // Lines new Function() adds before the script body.
 
 function byteOf(v) {
   v = v * 255;
-  return v > 255 ? 255 : v > 0 ? v | 0 : 0; // NaN falls through to 0
+  return v > 255 ? 255 : v > 0 ? v | 0 : 0; // Use 0 when the value is NaN.
 }
 
 function run(cfg) {
@@ -37,8 +33,8 @@ function run(cfg) {
   var coords = cfg.coords;
   var n = coords.length / 3;
   var profile = cfg.profile || 'rgb';
-  // A live show never occupies a controller's movie storage. Keep the upload
-  // within the server's RGBW byte budget, including previews of an entire yard.
+  // Live output does not use movie storage on the controller.
+  // Keep RGBW uploads within the server size limit, including full-scene previews.
   var liveFps = [9, 12, 15, 20, 25, 30, 40].includes(cfg.liveFps) ? cfg.liveFps : 0;
   var capacity = liveFps ? Math.min(MAX_FRAMES, Math.floor(64 * 1024 * 1024 / (4 * n))) : cfg.movieCapacity;
   if (liveFps && capacity < 2) { throw new Error('Too many lights for a live effect.'); }
@@ -77,7 +73,7 @@ function run(cfg) {
     liveSeconds: liveFps && Number.isFinite(cfg.liveSeconds) && cfg.liveSeconds > 0 ? cfg.liveSeconds : 0,
     ledProfileName: profile,
     memberKeys: cfg.memberKeys, devices: cfg.devices,
-    parts: cfg.parts || null,       // a whole-scene effect: which lights belong to which set (see Compose.animation)
+    parts: cfg.parts || null,       // Device membership for full-scene effects. See Compose.animation.
     ledAtIndex: function (i) {
       var led = new Led(i);
       led.x = coords[3 * i]; led.y = coords[3 * i + 1]; led.z = coords[3 * i + 2];
@@ -97,9 +93,9 @@ function run(cfg) {
   // The app hands a script only the settings for the current LED type (a script may declare one palette per type).
   var declared = Array.isArray(effect.settings) ? effect.settings : [];
   var used = declared.filter(function (s) { return !s || !s.space || String(s.space).toLowerCase() === profile; });
-  // What the effect itself has for each setting is noted with the setting as it is handed back ("was"). A kept
-  // setting that is still what the effect had when it was kept was never chosen by anyone: it follows the effect,
-  // so that a change made to the effect in the Effect Wizard shows. One that was chosen stays as it was chosen.
+  // Save the original script value as "was" with each setting.
+  // If the saved value still matches "was", use the current script default.
+  // If the user changed the value, keep the saved value.
   var asMade = function (s) { return JSON.stringify([s.defaultValue, s.options === undefined ? null : s.options]); };
   var made = used.map(function (s) { return s ? asMade(s) : null; });
   var ov = cfg.overrides;
@@ -110,9 +106,8 @@ function run(cfg) {
       if (typeof o.was === 'string') {
         if (asMade(o) === o.was) { return; }
       } else if (cfg.edited === true) {
-        // Kept before that note was made, and the effect has been changed since: nothing says which were chosen,
-        // so the effect as it is now is shown. (Speed and Brightness of an effect made of layers are not the
-        // effect's to change, so those two are known to have been chosen.)
+        // If an earlier save has no "was" value and the script changed, use the current script values.
+        // For compositions, keep Speed and Brightness because the user set them outside the script.
         var whole = i < 2 && s.type === 'slider' && s.minValue === 1 && s.maxValue === 10 && !s.group &&
           ((s.paramName === 'speed' && s.defaultValue === 5) || (s.paramName === 'brightness' && s.defaultValue === 10));
         if (!whole) { return; }
@@ -127,8 +122,8 @@ function run(cfg) {
   var result = effect.createAnimation(used);
   var anim = (result && typeof result.fps === 'number') ? result : lastAnim;
   if (!chunks.length) { throw new Error('The effect produced no frames (animation.addFrame was never called).'); }
-  // Imported scripts may always return the same number of frames. The saved
-  // duration, not their choice of frame interval, governs a rate-only redraw.
+  // An imported script can return a fixed number of frames.
+  // Use the saved duration for a redraw that changes only the frame rate.
   var fps = anim ? anim.fps : 30;
   if (liveFps && Number.isFinite(cfg.liveSeconds) && cfg.liveSeconds > 0) {
     fps = chunks.length / cfg.liveSeconds;

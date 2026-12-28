@@ -1,5 +1,5 @@
-// A path lives in the layer's own frame. Resizing and rotating the frame never
-// rewrites the handles. Hit testing happens in pixels, even on a skewed fit.
+// Store the path in the layer's local coordinates.
+// A resize or rotation keeps the local handle positions. Use pixels for hit tests, also when the fit has skew.
 const { FlatFit } = window;
 const clamp = v => Math.max(0, Math.min(1, v));
 

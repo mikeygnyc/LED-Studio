@@ -1,11 +1,11 @@
-// Lights that LED Studio has a 3D model of. The Scene Builder draws the model around the light's own sections, so
-// the light looks like the thing on the wall and not only like a few dots.
+// 3D light models for the Scene Builder.
+// Draw each model at the positions of its light sections.
 //
-// height: how tall the model is, in its own units. A light's map is the model's coordinates divided by this, with
-// its depth turned round (a map's depth runs away from the viewer), so the model and the sections line up.
+// height is the model height in its own units.
+// Divide the model coordinates by this value and reverse the depth axis to match the map.
 
-// Where each of a light's sections sits on its model is kept with the server (GOVEE_KNOWN in engine.py), because the
-// Setup Wizard makes the light's map there.
+// GOVEE_KNOWN in engine.py stores the section positions.
+// The Setup Wizard uses that data to make the map.
 
 export const MODELS = {
   H7076: { file: 'models/govee-h7076.glb', height: 0.26, size: 0.22, what: 'Govee up-down wall light',

@@ -1,47 +1,42 @@
-// Camera mapping: finding where the parts of a light are from video of it.
+// Calculate light positions from camera recordings.
 //
-// A light that LED Studio plays effects on takes a list of colors, and spreads each over a part of itself (one LED,
-// or a run of them). Where those parts are in the room is not something the light can say. So the light is made to
-// flash a short code, a camera films it, and from the film this works out which part of the picture is which part
-// of the light. Filmed from one place, that is a flat map (enough for a strip or a curtain on a wall). Filmed from
-// several places round the light, the places of its parts in the room follow, in 3D (a tree, a bush, a dome).
+// One part is an LED or a range of LEDs that uses one color.
+// The controller flashes a short code so the decoder can identify each part in the image.
+// One view gives a flat map for lights such as wall strips and curtains.
+// Views from around the lights give a 3D map for lights such as trees and domes.
 //
-// Three pieces, none of which touches a light, a camera or the page (so all of it runs under Node too, where
-// tools/mapper/ films pretend lights with a pretend camera and checks the answers against the truth):
+// These functions operate without a light, camera, or browser page.
+// tools/mapper/ uses them in Node.js to compare simulated results with known positions.
 //
-//   flashPlan(parts)                 the code: which parts are lit in each step, and for how long
-//   readFilm(frames, w, h, plan)     one viewpoint's film -> where each part is in the picture
-//   flatMap(view) / solve3d(views)   -> LED Studio's map: [x, up, z, ...] and how tall to draw it
+// flashPlan(parts) returns the lit parts and duration of each step.
+// readFilm(frames, w, h, plan) finds part positions in one recording.
+// flatMap(view) and solve3d(views) give x, height, z, and the display height.
 //
-// THE CODE. Every part has a number; in step b the parts whose number has bit b set are lit, and in the step after
-// it exactly the others. (Numbers are Gray-coded, so that neighbors along the wire differ in one bit.) A pixel
-// that is brighter in a step than in its opposite has that bit set: the bits spell the part's number. Lighting
-// half the light every time keeps a phone's automatic exposure steady, needs only 2 x log2(parts) steps, and
-// tells apart parts whose glow runs together, which lighting them one at a time and looking for blobs cannot.
-// Before the code comes a pattern nothing else in a room makes (all on, off, on, off), by which the film is lined
-// up with the steps whatever moment the camera started.
+// Each part has a number. A bit step lights the parts with that bit set.
+// The next step lights the other parts. Adjacent numbers on the wire differ by one bit.
+// A pixel brighter in a step than in its complement has that bit set. Its bits identify the part.
+// Approximately half of the lights stay on in each step to keep exposure stable.
+// The code uses approximately 2 × log2(parts) steps and can identify overlapping glow from adjacent LEDs.
+// The initial all-on, off, on, off sequence aligns the recording with the flash steps.
 
-// ---------- 1. the flash code ----------
+// Flash code
 
 const gray = (k) => k ^ (k >> 1);
 function ungray(g) { let k = 0; for (; g; g >>= 1) { k ^= g; } return k; }
-// The numbers the parts flash. Three things are wanted of them at once.
+// Assign code numbers that meet the adjacency, bit variation, and unused-code conditions.
 //
-// Two parts side by side on the wire must have numbers that differ in one bit only. Where lights sit closer than
-// the camera can part them, or the film was not steadied to the pixel, a pixel shows one light in one step and its
-// neighbor in the next, and reads a mixture of their two numbers: with one bit between them, the mixture is one of
-// the two, and the light lands a place along the wire, which hardly matters. (Numbers with nothing in common, as
-// were tried, turn such a pixel into some third light anywhere on the string.)
+// Adjacent parts on the wire use numbers that differ by one bit.
+// Camera blur or residual motion can mix colors from adjacent LEDs across the flash steps.
+// The mixed number is then one of the two adjacent codes. Unrelated codes can indicate a distant LED.
 //
-// No bit may stay the same for long along the wire. Counting up in the ordinary way (gray()) the upper bits are
-// the same for hundreds of lights, so whole sections blink as one, and the room is lit now from here, now from
-// there. So the bits take turns to change: the next part's number differs in whichever bit has gone longest
-// unchanged (and gives a number not yet used). Each bit then changes every dozen lights or so, each color of a
-// step every four, all the way along, and about half of everything is lit in every step.
+// Vary each bit along the wire.
+// Sequential Gray codes can keep high bits constant across hundreds of parts.
+// This makes large sections flash together and changes the illumination of the room.
+// Select an unused number that changes the bit with the longest constant run.
+// Each bit then changes about every dozen lights and each color of a step about every four lights.
 //
-// And a number read wrongly should not be some other part's number. So there are at least twice as many numbers
-// as parts (as many bits as fill the last step's three colors anyway): most mistakes are no part's number at all,
-// and are dropped.
+// Use at least twice as many code numbers as parts.
+// The three channels in each step can use the additional bits. Discard readings with unused numbers.
 function walked(parts, bits) {
   const used = new Uint8Array(1 << bits), codes = new Int32Array(parts), last = new Int32Array(bits);
   for (let b = 0; b < bits; b++) { last[b] = -1 - ((b * 5) % bits); }          // (the order they first take their turns in)
@@ -66,27 +61,22 @@ function walked(parts, bits) {
   return codes;
 }
 
-// Returns { parts, steps, seconds: how long the lights take over it, filmed: how much of that the film has to
-// hold (all but the spare step at the end), ... }.
-// options.step: seconds each step of the code is shown (0.45).
-// options.mixed: false for the numbers counted up in the ordinary way (gray()), on no more bits than it takes,
-// in place of bits taking turns on bits to spare (walked()).
-// options.stretch: every step so many times longer (1 or more). A step has to be on the film in two frames or
-// more that show it settled, so a camera that gives five pictures a second needs steps longer than one that gives
-// thirteen: see slowBy().
-// options.color: the code in colors. A light's red, green and blue are three lamps a camera tells apart, so one
-// step carries three bits of the number where a white step carries one: the code is a third as long, and with it
-// the time a hand has to drift in. (Each step is still followed by its opposite, color by color.) A step then has
-// rgb: for each part which of red (1), green (2) and blue (4) it shows, added up, and bits: which bit of the
-// number each color carries (-1: none). The film must be in colors too (frames with `rgb`, see readFilm).
+// Return parts, steps, seconds, filmed, and the other plan data. filmed excludes the spare step.
+// options.step sets each code step duration in seconds. The default is 0.45.
+// Set options.mixed to false for gray() instead of the longer walked() code.
+// options.stretch multiplies all step times by a factor of at least 1.
+// A step needs at least two stable frames. See slowBy() for low frame rates.
+// options.color uses three bits per step, one per RGB channel. Follow each step with its complement.
+// For each part, rgb stores the bit mask of red (1), green (2), and blue (4).
+// bits identifies the number bit for each color, or -1 for no bit. Use color frames for decoding.
 export function flashPlan(parts, options = {}) {
-  // (stretch: everything so many times slower, for a camera that gives few pictures a second)
+  // Multiply all step durations for a camera with a low frame rate.
   const stretch = Math.max(1, options.stretch || 1), seconds = (options.step || 0.45) * stretch;
   const least = Math.max(1, Math.ceil(Math.log2(Math.max(2, parts))));
-  // (in colors, with the numbers taking turns: twice as many numbers as parts at least, and every step's three colors used)
+  // Use at least twice as many numbers as parts and fill the RGB channels in color mode.
   const bits = options.mixed === false ? least : options.color ? 3 * Math.ceil((least + 1) / 3) : least + 1;
   const steps = [];
-  // codes: the number each part flashes; back: which part a number read from the film is (-1: none)
+  // codes maps each part to its number. back maps a decoded number to a part, or -1.
   const codes = options.mixed === false ? Int32Array.from({ length: parts }, (_, k) => gray(k)) : walked(parts, bits), back = new Int32Array(1 << bits).fill(-1);
   codes.forEach((code, k) => { back[code] = k; });
   const add = (kind, time, bit, inverse) => {
@@ -109,8 +99,8 @@ export function flashPlan(parts, options = {}) {
   };
   add('on', Math.max(1.0, 0.6 * stretch)); add('off', 0.6 * stretch); add('on', 0.4 * stretch); add('off', 0.6 * stretch);
   if (options.color) {
-    // (the bits shared out evenly over the steps, ten as 3, 3, 2, 2 and not 3, 3, 3, 1, so that no step is left
-    // with two colors only; a step of two bits takes its two colors from red, green and blue in turn)
+    // Distribute bits evenly to avoid a step with only one bit.
+    // For two-bit steps, cycle the two active channels through red, green, and blue.
     const count = Math.ceil(bits / 3);
     for (let n = 0, b = 0; n < count; n++) {
       const size = Math.floor(bits / count) + (n < bits % count ? 1 : 0), three = [-1, -1, -1];
@@ -121,31 +111,29 @@ export function flashPlan(parts, options = {}) {
     for (let b = 0; b < bits; b++) { add('bit', seconds, b, false); add('bit', seconds, b, true); }
   }
   add('on', 0.4 * stretch); add('off', 0.5);
-  // (The dark step at the end is there for the lights to end on, not for the film: a person lowers the camera when
-  // the lights go out, so the film is stopped as they do and need not hold this step at all: `spare`.)
+  // The spare dark step is for the lights. Stop capture before this step so the user can lower the camera.
   steps[steps.length - 1].spare = true;
   let at = 0;
   for (const s of steps) { s.at = at; at += s.seconds; if (options.color && !s.rgb) { s.rgb = s.lit.map((v) => (v ? 7 : 0)); } }
   return { parts, bits, steps, seconds: at, filmed: at - steps[steps.length - 1].seconds, color: !!options.color, mixed: options.mixed !== false, codes, back };
 }
 
-// How much a plan has to be stretched for a camera that gives a picture every `gap` seconds. The reader takes a
-// step's pictures from 0.2 s after it begins (the lights answer late) until 0.06 s before it ends: that stretch of
-// it has to hold two and a half frames, as the frames fall.
+// Calculate the stretch for a frame interval of gap seconds.
+// The decode window starts 0.2 s after a step starts and ends 0.06 s before it ends.
+// This window must contain 2.5 frame intervals.
 export function slowBy(gap) {
   return Math.min(2.5, Math.max(1, (0.26 + 2.5 * gap) / 0.45));
 }
 
-// ---------- a frame of film, as the reader takes it ----------
-// From the red, green, blue (and a fourth value, unused) of every pixel, as a browser's canvas gives them: the
-// frame's brightness and, for a film in colors, its colors packed as a camera packs them itself, the brightness
-// of every pixel and two color values for every square of four (cb: how much bluer than bright, cr: how much
-// redder, halved, about 128). That is one and a half values a pixel in place of four, which is what lets a phone
-// hold a film of large pictures. Returns { lum } or { lum, cb, cr }.
+// Frame packing
+// Convert canvas RGBA pixels to brightness and optional packed color.
+// Store brightness at every pixel. For each 2 × 2 block, store blue and red chroma values centered at 128.
+// Packed color uses 1.5 values per pixel instead of four. This gives the phone more frame capacity.
+// Return { lum } or { lum, cb, cr }.
 export function packFrame(rgba, width, height, colors) {
   const N = width * height, lum = new Uint8Array(N);
-  // (a pixel at a time as one number where the machine keeps red in its lowest part, which is every phone and
-  // computer there is: about twice as quick, and this is done for every frame while the film is being taken)
+  // Read one pixel as a little-endian integer with the red channel in the lowest byte.
+  // This is approximately twice as fast for frame capture.
   const whole = rgba.byteOffset % 4 === 0 && new Uint8Array(new Uint32Array([1]).buffer)[0] === 1 ? new Uint32Array(rgba.buffer, rgba.byteOffset, N) : null;
   if (whole) { for (let i = 0; i < N; i++) { const p = whole[i]; lum[i] = ((p & 255) * 77 + ((p >>> 8) & 255) * 150 + ((p >>> 16) & 255) * 29) >> 8; } }
   else { for (let i = 0, p = 0; i < N; i++, p += 4) { lum[i] = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8; } }
@@ -174,7 +162,7 @@ export function packFrame(rgba, width, height, colors) {
   return { lum, cb, cr };
 }
 
-// ---------- 2. reading one viewpoint's film ----------
+// Single-pass decoding
 
 function percentile(values, p) {
   if (!values.length) { return 0; }
@@ -182,18 +170,18 @@ function percentile(values, p) {
   return sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(p * (sorted.length - 1))))];
 }
 
-// frames: [{ t: seconds, lum: Uint8Array or Float32Array of width * height brightness values, and for a plan in
-// colors also its colors: rgb, a Uint8Array of 3 * width * height, red green blue for each pixel, or cb and cr as
-// packFrame packs them }], in order of time,
-// all filmed from one place. Returns { ok, problem, parts: [null or { id, x, y, weight, pixels, ax, ay }], seen,
-// width, height, start, shake } with x, y in pixels of the frames.
+// Use time-ordered frames from one viewpoint. t is time in seconds.
+// lum is a Uint8Array or Float32Array of width × height brightness values.
+// For color, supply rgb with three bytes per pixel or the cb and cr planes from packFrame.
+// Return ok, problem, parts, seen, width, height, start, and shake.
+// Each part is null or { id, x, y, weight, pixels, ax, ay }. x and y are image pixels.
 export function readFilm(frames, width, height, plan, options = {}) {
   const N = width * height, F = frames.length, P = plan.parts;
-  // trace: what the reader went by, step by step, for finding out afterwards why a film could not be read
+  // Keep the decoder trace for diagnosis of a failed pass.
   const trace = { frames: F, seconds: F ? +(frames[F - 1].t - frames[0].t).toFixed(2) : 0 };
   const fail = (problem, sync) => ({ ok: false, problem, parts: new Array(P).fill(null), seen: 0, width, height, sync, trace });
   if (F < 8) { return fail('The film is too short.'); }
-  // -- which pixels swing, and how far: a pixel of the light swings far more than the film's grain does --
+  // Measure brightness variation. A flashing light changes more than image noise.
   const spread = new Float32Array(N);
   {
     const sum = new Float32Array(N);
@@ -207,7 +195,7 @@ export function readFilm(frames, width, height, plan, options = {}) {
   for (let p = 0; p < N; p++) { if (spread[p] > floor) { live.push(p); } }
   trace.flashing = live.length;
   if (live.length < 3) { return fail('Nothing in the film flashes: the light is not in view, or it did not flash.'); }
-  // -- line the film up with the steps: how bright the flashing pixels are together, against how much is lit --
+  // Align frames with the steps by comparing measured brightness with the amount of light in each step.
   const shareAt = (s) => {
     if (s < 0 || s >= plan.seconds) { return 0; }
     let i = 0;
@@ -215,23 +203,19 @@ export function readFilm(frames, width, height, plan, options = {}) {
     return plan.steps[i].share;
   };
   const first = frames[0].t, last = frames[F - 1].t;
-  // Where in the film the code may begin. Anywhere it fits, if nothing is known. But whoever asked the lights to
-  // flash knows when, near enough (options.expect, by the frames' clock): then only round there. That matters: the
-  // code in colors is as bright in one step as in the next, so all that the film's brightness has to go by is the
-  // white flashes at either end, and those have been taken for one another, most of a second out.
-  // (How near: in real passes the lights began 0.02 to 0.27 s after they were told to, 0.18 s as a rule, and never
-  // before. Real passes that failed for the code "not being found" had been lined up outside that, at the edge of
-  // the half second before to nine tenths after that was searched then.)
-  // (The phone notes that moment when the server's answer reaches it. Over a slow connection the answer comes late,
-  // and the code then began that much sooner than noted: so if nothing is found this near, it is looked for once
-  // more from 0.7 s before to 0.9 s after: `widen`, below.)
+  // Search for the flash start in the recording.
+  // If options.expect gives a time on the frame clock, first search near that time.
+  // RGB code steps have approximately equal brightness. White flashes at both ends can give a false match.
+  // In measured passes, the start delay was 0.02 to 0.27 s, usually 0.18 s.
+  // Failed passes used a start at the edge of the earlier, wider search range.
+  // A slow server reply can make the recorded start time late. If the first search fails, widen it.
+  // The second range is 0.7 s before the expected time to 0.9 s after it.
   const told = typeof options.expect === 'number' && isFinite(options.expect), LAG = 0.18;
   let from = told ? options.expect - 0.15 : first - 0.5, to = told ? options.expect + 0.5 : last - plan.seconds + 0.8;
   trace.expected = told ? +(options.expect - first).toFixed(2) : null;
-  // The start that makes a measure of each frame (how bright, or how much lit) follow the plan best: { start, best }.
-  // level: take out of both whatever changes slowly (their own average over 1.2 s), so that it is the changes from
-  // step to step that are matched. A camera's exposure creeping, and a hand moving a bright room across the
-  // picture, change a frame's brightness slowly; the lights change it at once.
+  // Find the start that best matches the frame brightness or lit area to the plan. Return { start, best }.
+  // For level mode, subtract the averages over 1.2 s to remove slow changes.
+  // Exposure and motion can change frame brightness slowly. Flash steps change it quickly.
   const times = frames.map((f) => f.t);
   const levelled = (values) => {
     const out = new Float64Array(F);
@@ -259,13 +243,12 @@ export function readFilm(frames, width, height, plan, options = {}) {
   };
   const swingers = new Map();                                     // (the pixels of a list that swing most, found once)
   const lineUp = (pixels, own, given) => {
-    // (before the light's own pixels are known, those that swing most; after, a spread of all of them, so that a
-    // hand wandering moves the light among them and not off them)
+    // First use the pixels with the largest brightness changes.
+    // After detection, sample pixels across the light so camera motion keeps it in the measured region.
     if (!own && pixels.length > 6000 && !swingers.has(pixels)) { swingers.set(pixels, pixels.slice().sort((a, b) => spread[b] - spread[a]).slice(0, 6000)); }
     const some = pixels.length <= 6000 ? pixels : own ? pixels.filter((_, n) => n % Math.ceil(pixels.length / 6000) === 0) : swingers.get(pixels);
-    // How much of the light is lit in each frame: the share of its pixels that are bright, by that frame's own
-    // measure of bright. (Not how bright the picture is: a phone turns its exposure down when the light comes on and
-    // up when it goes off, most of all when the light fills the picture, and brightness then follows the steps poorly.)
+    // Find the fraction of the light that is on in each frame. Use the brightness threshold for that frame.
+    // Auto exposure decreases frame brightness when the light is on, especially when the light fills the image.
     const glow = new Float64Array(F), peak = new Float64Array(F), values = new Float64Array(some.length);
     for (let j = 0; j < F; j++) {
       const a = frames[j].lum;
@@ -304,9 +287,8 @@ export function readFilm(frames, width, height, plan, options = {}) {
       for (let s = from; s <= to; s += 0.02) { const q = fit(s); if (q > best) { best = q; start = s; } }
       for (let s = start - 0.02; s <= start + 0.02; s += 0.004) { const q = fit(s); if (q > best) { best = q; start = s; } }
     }
-    // The frames that show each step settled. A light answers a little late, now and then a good deal late, so only
-    // the later part of a step is taken (by the clock: a wandering hand makes the picture jump as much as a change
-    // of step does, so the jumps cannot be trusted to tell where a step begins).
+    // Select frames from the stable part of each step.
+    // Use the step times because device delays and camera motion can make brightness changes unreliable.
     const late = options.late || 0.2, early = 0.06;
     const settled = plan.steps.map((s) => {
       const from = start + s.at + Math.min(late, 0.5 * s.seconds), to = start + s.at + s.seconds - early;
@@ -318,8 +300,8 @@ export function readFilm(frames, width, height, plan, options = {}) {
         if (at >= 0) { list.push(at); }
       }
       if (list.length >= 4) {
-        // a frame that is not like the others of its step (it still shows the step before) is left out: each frame
-        // against the middle of them all, at a few hundred of the flashing pixels
+        // Reject a frame that still shows the previous step.
+        // Compare several hundred flashing pixels with the middle frame for the step.
         const few = some.length > 500 ? some.filter((_, n) => n % Math.ceil(some.length / 500) === 0) : some;
         const middle = few.map((q) => percentile(list.map((j) => frames[j].lum[q]), 0.5));
         const apart = list.map((j) => { let d = 0; for (let n = 0; n < few.length; n++) { d += Math.abs(frames[j].lum[few[n]] - middle[n]); } return d / few.length; });
@@ -334,17 +316,14 @@ export function readFilm(frames, width, height, plan, options = {}) {
   const onSteps = plan.steps.map((s, i) => i).filter((i) => plan.steps[i].kind === 'on');
   const offSteps = plan.steps.map((s, i) => i).filter((i) => plan.steps[i].kind === 'off');
   const lost = 'The flashing code was not found in the film. Film the whole of it, from before it starts until after it ends.';
-  // (a step with no frame to show it means the film does not hold the whole code; the spare step may be missing)
+  // An unrecorded step means the code is incomplete. The optional spare step can be absent.
   const holes = (settled) => settled.some((l, i) => !l.length && !plan.steps[i].spare);
-  // -- the first lining up --
-  // Three ways of saying where the code begins, each good where another is not, tried in turn until one of them
-  // shows the light's own pixels (below):
-  //   - how bright the whole picture is, frame by frame, its slow changes taken out. In a lit room this is far the
-  //     surest: real passes that failed for the code "not being found" have the code plainly in it, 0.14 to
-  //     0.28 s after it was told (tools/mapper/README.md).
-  //   - how bright the pixels that swing most are. The surest in the dark, where the lights are all that changes;
-  //     in a lit room a moving hand makes the edges of things swing as much, and it is those it follows.
-  //   - told when the code was asked for and nothing else: as late after that as lights usually are.
+  // Initial flash alignment
+  // Try three estimates until one identifies the pixels of the light.
+  // First, use changes in frame brightness with slow changes removed. This works best in bright rooms.
+  // Some failed real passes showed the code 0.14 to 0.28 s after the request. See tools/mapper/README.md.
+  // Next, use the pixels with the largest changes. This works best in the dark.
+  // Finally, use the typical delay from the flash request time.
   const whole = new Float64Array(F);
   {
     let stride = Math.max(1, Math.floor(N / 9000));
@@ -352,7 +331,7 @@ export function readFilm(frames, width, height, plan, options = {}) {
     for (let j = 0; j < F; j++) { const a = frames[j].lum; let sum = 0, n = 0; for (let q = 0; q < N; q += stride) { sum += a[q]; n++; } whole[j] = sum / n; }
   }
   const everyLive = live;
-  // (the ways there are, within `from` and `to` as they stand; `but`: starts already tried, not to be offered again)
+  // Return start candidates in the current range from from to to. Omit starts already in but.
   const waysNow = (but, guess) => {
     const list = [];
     const offer = (name, found) => { if (found && isFinite(found.start) && ![...but, ...list].some((w) => Math.abs(w.start - found.start) < 0.07)) { list.push({ name, ...found }); } };
@@ -366,27 +345,24 @@ export function readFilm(frames, width, height, plan, options = {}) {
   const said = (list) => list.map((w) => [w.name, +(w.start - first).toFixed(2), +w.best.toFixed(3)]);
   trace.ways = said(ways);
   if (!ways.length) { return fail(lost, 0); }
-  // -- a hand-held camera wanders: slide each frame back onto the first all-on picture --
-  // Whatever is lit in a step is lit in the all-on picture too. So a frame is slid to where none of its light falls
-  // where the all-on picture is dark. (Often several slides do that equally well: along a straight run of lights the
-  // picture looks the same wherever it is slid, and a grid of dots fits itself again a whole dot along. A hand moves
-  // smoothly, so of those the one nearest the frame before's is taken.)
+  // Frame alignment for camera motion
+  // Every lit point in a code step also appears in the all-on frame.
+  // Translate each frame to minimize light in dark areas of the reference.
+  // A straight string or regular grid can have multiple good matches. Select the one nearest to the previous frame.
   let key, line = null;
   const dim = new Float32Array(N);
-  // (The reader was made on pictures some 500 to 640 pixels long. In a larger one everything is that many times
-  // larger in pixels, a hand's wandering too: `hop` is how many. A slide is first looked for hop by hop, as far as
-  // before in terms of the picture, and then put right to the pixel.)
+  // The original reader used images approximately 500 to 640 pixels long.
+  // hop scales the search for larger images. First search in hops, then correct to one pixel.
   const hop = Math.max(1, Math.round(Math.max(width, height) / 640));
   const reach = options.shake === undefined ? 8 : options.shake;
-  // A hand does not only tremble about one spot: over a film it sinks or swings on, and ends many times further
-  // from where it began than it ever moves between one frame and the next. So each frame is looked for round
-  // where the frame before it was found (options.follow, false to look round the start as at first), as far in
-  // all as `far`: a sixth of the picture.
+  // Camera drift over a recording can exceed the motion between two frames.
+  // Search near the previous frame position. Use options.follow=false to search near the original position.
+  // far gives the full limit, equal to one sixth of the image width.
   const follow = options.follow !== false, far = options.far === undefined ? Math.round(Math.max(width, height) / 6) : options.far;
   let watch = live, fullGlow = 1;
-  // How much light each pixel may show: what the all-on picture shows there and a little more, and anywhere on the
-  // light itself (where that picture is a quarter as bright as its brightest) at least half of full. Without that
-  // floor a slide towards the brighter end of the light would always look a little better than the true one.
+  // Set the brightness limit to the all-on value plus a small tolerance.
+  // For pixels at one quarter of the maximum or above, use at least half of full brightness.
+  // The minimum prevents a false match toward the bright end of the light.
   const lit = new Float32Array(N);
   const shiftOf = new Map();
   const side = 2 * reach + 1, spill = new Float64Array(side * side);
@@ -425,8 +401,8 @@ export function readFilm(frames, width, height, plan, options = {}) {
         x0 = Math.min(x0, dx); x1 = Math.max(x1, dx); y0 = Math.min(y0, dy); y1 = Math.max(y1, dy);
       }
     }
-    // (loose: slides far apart fit equally well, as when all that is lit lies along one straight line, so this frame
-    // cannot say how it was slid along that line)
+    // loose means widely separated translations fit equally well.
+    // For example, a straight light can give no motion data along its own line.
     const loose = Math.max(x1 - x0, y1 - y0) > 4;
     if (hop > 1) {                                                 // to the pixel, round where the hops put it
       let best = Infinity, fx = bx, fy = by;
@@ -449,9 +425,8 @@ export function readFilm(frames, width, height, plan, options = {}) {
       for (const k of shiftOf.keys()) { if (k < j && k > before) { before = k; } }
       shiftOf.set(j, slide(frames[j].lum, before >= 0 ? shiftOf.get(before) : [0, 0]));
     }
-    // A frame that could not say how it was slid takes its slide from the frames either side of it in time that
-    // could, as a dark frame does; unless most frames are like that (a light that is one straight line), when
-    // each keeps what it found.
+    // Interpolate translations of ambiguous or dark frames from adjacent frames with clear results.
+    // If most frames are ambiguous, keep their individual estimates.
     const loose = [...shiftOf].filter(([, s]) => s[2]).map(([j]) => j);
     if (loose.length && loose.length < 0.5 * shiftOf.size) { for (const j of loose) { shiftOf.delete(j); } }
     known = [...shiftOf.keys()].sort((a, b) => a - b);
@@ -477,10 +452,9 @@ export function readFilm(frames, width, height, plan, options = {}) {
     for (let n = 0; n < sum.length; n++) { sum[n] /= list.length || 1; }
     return sum;
   };
-  // One way's start put to the test: the frames steadied by it, and the light's own pixels looked for, which are on
-  // in every all-on step and off in every all-off one (in the steadied film). A television, a passing car, another
-  // set of lights and the edges of things in a lit room are not; nor is anything at all when the start is wrong.
-  // Then the film is lined up again on those pixels alone. Returns { own, line } or null.
+  // Test one start estimate. Align its frames and find pixels that follow every on and off reference step.
+  // This excludes unrelated flashes, moving edges, and pixels from incorrect start times.
+  // Align again with just the detected pixels. Return { own, line } or null.
   const tryWay = (way) => {
     live = everyLive; shiftOf.clear(); known = []; line = null;
     const rough = lineUp(everyLive, false, way);
@@ -489,8 +463,8 @@ export function readFilm(frames, width, height, plan, options = {}) {
     dim.fill(0);
     { let n = 0; for (const i of offSteps) { for (const j of rough.settled[i]) { const a = frames[j].lum; for (let q = 0; q < N; q++) { dim[q] += a[q]; } n++; } } for (let q = 0; q < N; q++) { dim[q] /= n || 1; } }
     watch = everyLive.length > 7000 ? everyLive.filter((_, i) => i % Math.ceil(everyLive.length / 7000) === 0) : everyLive;
-    // (how bright the light's brightest pixels are in the all-on picture: a frame with little lit is exposed brighter
-    // by the camera, and is brought to this level before it is compared)
+    // Set the reference level from the brightest LED pixels in the all-on frame.
+    // Normalize each frame to this level to correct automatic exposure changes.
     fullGlow = percentile(watch.map((q) => key[q] - dim[q]).filter((e) => e > 3 * grain), 0.95) || 1;
     for (let q = 0; q < N; q++) { const e = Math.max(0, key[q] - dim[q]); lit[q] = Math.max(1.35 * e, e > 0.25 * fullGlow ? 0.5 * fullGlow : 0) + 3 * grain; }
     steady(rough.settled);
@@ -504,31 +478,28 @@ export function readFilm(frames, width, height, plan, options = {}) {
     }
     if (own.length < 3) { return { own: own.length, line: null }; }
     live = own;
-    // by how much of the light is lit, or by how bright it is: whichever follows the steps better in this film
+    // Use the fraction lit or the brightness, whichever follows the steps more closely.
     const byShare = lineUp(live, true), byGlow = lineUp(live, false);
     return { own: own.length, line: byShare && (!byGlow || byShare.best >= byGlow.best) ? byShare : byGlow };
   };
-  // (How well the film follows the code is a poor measure of how well it can be read: a real film, hand-held in a
-  // lit room, that read well scored 0.65, while a film with a piece of the code missing scores 0.1
-  // or below. So the bar is between those, not at the 0.7 it was first set at on pretend films.)
+  // A real recording can decode correctly with a synchronization score of 0.65.
+  // A recording with a missing part of the code scores 0.1 or less.
+  // The original simulation limit of 0.7 was too high.
   const bar = options.sync === undefined ? 0.45 : options.sync;
   const sound = (got) => !!got && !!got.line && got.line.best >= bar && !holes(got.line.settled);
   {
-    // The first way that is plainly right is taken: it shows plenty of the light's own pixels (one in a hundred of
-    // the flashing ones or more), and the film, lined up again on those, follows the code well (0.6 or better).
-    // (In the real passes a right start showed 2,700 to 142,000 of them, three in a hundred as a rule, and followed
-    // the code at 0.57 to 0.97; a wrong one showed 1 to 97. On pretend films a start one step out has shown six in
-    // a thousand and followed the code at 0.49: enough to pass for right, were it not asked for more.) Failing
-    // that, every way is tried, further off as well if the start was told, and the one that showed most is taken,
-    // if it will do at all.
+    // Accept the first clear match that has enough LED pixels and a good alignment score.
+    // A correct real pass showed 2,700 to 142,000 LED pixels, typically 3% of flashing pixels.
+    // Its alignment score was 0.57 to 0.97. An incorrect pass showed 1 to 97 LED pixels.
+    // A simulated match one step late showed 0.6% LED pixels and scored 0.49.
+    // If the first checks fail, try all methods and the wider range. Keep the best acceptable result.
     let chosen = null, spare = null;
     trace.tried = [];
     const tryAll = (list) => {
       for (const way of list) {
         const got = tryWay(way);
         trace.tried.push([way.name, got ? got.own : null, got && got.line ? +got.line.best.toFixed(3) : null]);
-        // (...and not when the film lines up best at the very edge of where it was looked for: the code then most
-        // likely began beyond that edge)
+        // A match at the edge of the search range can indicate a start outside that range.
         const atEdge = told && (got && got.line ? got.line.start < from + 0.03 || got.line.start > to - 0.03 : false);
         if (sound(got) && got.own >= 0.01 * everyLive.length && got.line.best >= 0.6 && !atEdge) { chosen = { way, got }; return; }
         if (sound(got) && (!spare || got.own > spare.got.own)) { spare = { way, got }; }
@@ -537,7 +508,7 @@ export function readFilm(frames, width, height, plan, options = {}) {
     };
     tryAll(ways);
     if (!chosen && told) {
-      // Nothing near when it was told showed the light's own pixels plainly: looked for once more, further off.
+      // Search the wider time range if the first search does not find enough LED pixels.
       const narrow = ways;
       from = options.expect - 0.7; to = options.expect + 0.9;
       ways = waysNow(narrow, false);
@@ -554,20 +525,20 @@ export function readFilm(frames, width, height, plan, options = {}) {
   steady(settled);
   let shake = 0;
   for (const s of shiftOf.values()) { shake = Math.max(shake, Math.abs(s[0]), Math.abs(s[1])); }
-  // -- every step's picture, steadied and averaged, at the light's pixels --
+  // Align and average the LED pixels for each step.
   const L = live.length;
   const picture = plan.steps.map((s, i) => pictureOf(live, settled[i]));
-  // -- how unsteady a pixel is when nothing changes: what a real difference has to beat --
+  // Measure pixel noise to set the minimum flash difference.
   let noise = 0;
   { let n = 0; for (const i of offSteps) { const l = settled[i]; for (let k = 1; k < l.length; k++) { const a = frames[l[k]].lum, b = frames[l[k - 1]].lum; for (let m = 0; m < L; m += 3) { noise += Math.abs(a[live[m]] - b[live[m]]); n++; } } } noise = n ? noise / n / 1.128 : 1; }
-  // -- each pixel's number, and how sure it is --
+  // Decode the number and confidence for each pixel.
   const label = new Int32Array(N).fill(-1), weight = new Float32Array(N);
   const strength = new Float32Array(L), sure = new Float32Array(L), which = new Int32Array(L).fill(-1);
   {
     const pairs = [], inColors = !!plan.color && !!(frames[0].rgb || frames[0].cb);
-    // In colors, each step and its opposite are compared color by color: a step carries a bit in each. A camera
-    // does not see the three colors equally (and a light is not equally bright in them), so how far apart a pixel's
-    // two readings are is measured against how far that pixel swings in that color between all on and all off.
+    // Compare each channel of a color step with its complement.
+    // The camera sensitivity and LED brightness differ by channel.
+    // Normalize the step difference by that pixel's difference between all-on and all-off frames in the same channel.
     const swing = [];
     if (inColors) {
       const colorOf = (list, c) => {                                // a step's frames, steadied and averaged, in one color
@@ -577,7 +548,7 @@ export function readFilm(frames, width, height, plan, options = {}) {
           for (let n = 0; n < L; n++) {
             const q = live[n], x = Math.min(width - 1, Math.max(0, q % width + dx)), y = Math.min(height - 1, Math.max(0, (q / width | 0) + dy)), i = y * width + x;
             if (a) { sum[n] += a[3 * i + c]; continue; }
-            // (packed colors: see packFrame)
+            // Packed color planes from packFrame.
             const bright = f.lum[i], k = (y >> 1) * cw + (x >> 1), red = bright + 2 * (f.cr[k] - 128), blue = bright + 2 * (f.cb[k] - 128);
             sum[n] += c === 0 ? red : c === 2 ? blue : (256 * bright - 77 * red - 29 * blue) / 150;
           }
@@ -602,8 +573,8 @@ export function readFilm(frames, width, height, plan, options = {}) {
         const d = pairs[b][0][n] - pairs[b][1][n];
         if (d > 0) { code |= 1 << pairs[b][2]; }
         gaps[b] = Math.abs(d);
-        // (a color the pixel hardly swings in at all, burnt out to white or not seen, is measured against a
-        // quarter of its best color's swing: it then counts as an unsure bit, which is what it is)
+        // Use one quarter of the largest channel variation as the minimum reference.
+        // This gives a low confidence to a channel with saturation or no visible change.
         fair[b] = inColors ? gaps[b] / Math.max(swing[pairs[b][3]][n], 0.25 * full, 1) : gaps[b];
         if (fair[b] < least) { least = fair[b]; }
       }
@@ -626,9 +597,9 @@ export function readFilm(frames, width, height, plan, options = {}) {
     label[live[n]] = which[n]; weight[live[n]] = strength[n] * s;
   }
   stages.numbers = new Set(label).size - 1;
-  // -- pixels of one number that touch are one patch; a part is its heaviest patch and any others close by --
-  // (Only a number's brighter pixels count: the faint ones are glare round an LED, or its reflection in wet ground
-  // or a window, and would join an LED to its own reflection in one patch.)
+  // Group touching pixels with the same number into patches.
+  // Use the highest-weight patch and its nearby patches for the part.
+  // Omit faint pixels to separate the LED from glare and from reflections in glass or wet ground.
   const brightest = new Float32Array(P);
   for (const q of live) { if (label[q] >= 0 && weight[q] > brightest[label[q]]) { brightest[label[q]] = weight[q]; } }
   for (const q of live) { if (label[q] >= 0 && weight[q] < 0.45 * brightest[label[q]]) { label[q] = -1; weight[q] = 0; } }
@@ -654,14 +625,14 @@ export function readFilm(frames, width, height, plan, options = {}) {
     }
     patches[id].push({ w, wx, wy, xx, yy, xy, n, peak });
   }
-  // A part's LEDs may show as dots apart from one another (a drop of a curtain is 26 of them), so its patches are
-  // gathered into clusters: patches no further apart than a few times the usual gap between them. The heaviest
-  // cluster is the part; a lighter one elsewhere is a reflection of it, or a stray glint.
+  // Cluster patches close to one another using a multiple of the normal gap.
+  // A part can contain separated LEDs, such as 26 LEDs in a curtain drop.
+  // Use the cluster with the most weight. A weaker cluster can be a reflection or glare.
   const at = (c) => [c.wx / c.w, c.wy / c.w];
   const widest = 0.2 * Math.max(width, height);
   const clusters = patches.map((every) => {
-    // (only patches about as bright, at their brightest, as the brightest of them: fainter ones are glare round an
-    // LED, or its reflection in wet ground or a window, which is larger but duller)
+    // Keep patches with peak brightness near the maximum.
+    // Reflections and glare can occupy a larger area at a lower brightness.
     const top = every.reduce((m, c) => Math.max(m, c.peak), 0), list = every.filter((c) => c.peak >= 0.6 * top);
     if (list.length < 2) { return list.slice(); }
     const where = list.map(at), gap = (i, j) => Math.hypot(where[i][0] - where[j][0], where[i][1] - where[j][1]);
@@ -680,9 +651,9 @@ export function readFilm(frames, width, height, plan, options = {}) {
   const strides = [];
   for (let k = 1; k < P; k++) { if (main[k] && main[k - 1]) { const a = at(main[k]), b = at(main[k - 1]); strides.push(Math.hypot(a[0] - b[0], a[1] - b[1])); } }
   const stride = Math.max(4 * hop, percentile(strides, 0.5) || 0);
-  // A part sits near its neighbors along the wire. One whose heaviest patch is far from both of them (a reflection,
-  // or something else in the room that happened to flicker like it) takes a patch that is near them instead, if it
-  // has one, and otherwise is left out, to be placed between its neighbors.
+  // Check proximity to both neighbors in wiring order.
+  // If the main patch is far from both, use a closer patch if available.
+  // Otherwise omit the part and estimate its position from the neighbors.
   const strays = [];
   for (let k = 0; k < P; k++) {
     if (!main[k]) { continue; }
@@ -711,14 +682,14 @@ export function readFilm(frames, width, height, plan, options = {}) {
   for (let k = 0; k < P; k++) { if (out[k] && out[k].weight < (options.faint === undefined ? 0.02 : options.faint) * usual) { out[k] = null; } if (out[k]) { seen++; } }
   trace.shake = shake; trace.numbers = stages.numbers; trace.patched = stages.patched; trace.seen = seen;
   if (!seen) { return fail('The flashing was seen, but no part of the light could be told from the rest. Move closer, or steady the camera.'); }
-  // (options.tell: also how each frame was slid and which frames stood for each step, for tools/mapper/look.mjs)
+  // options.tell includes frame translations and step frame indexes for tools/mapper/look.mjs.
   return { ok: true, problem: '', parts: out, seen, width, height, start, shake, noise, sync: line.best, strays: strays.length,
     trace, slides: options.tell ? [...shiftOf] : undefined, settled: options.tell ? settled : undefined, stages: options.tell ? stages : undefined };
 }
 
-// ---------- 3. from pictures to LED Studio's map ----------
+// Map coordinates
 
-// Places for parts that were not found: between their neighbors along the wire, which is where they must be.
+// Estimate missing positions between their neighbors in wiring order.
 export function fillGaps(points, count) {
   const out = points.slice();
   let before = -1;
@@ -735,11 +706,9 @@ export function fillGaps(points, count) {
   return out;
 }
 
-// points: [[x, up, front] or null] in any measure: x to the right and front towards whoever looks at the light from
-// its front, up being up. Returns { coords, tall, found }: LED Studio's map (x and z from -1 to 1 across the
-// widest, up from 0 to 1) and how tall to draw it for its real proportions.
-// (In LED Studio's maps depth grows away from the viewer: a light at the front has the smaller z. So front is
-// turned round here. Left as it comes, the map is drawn as a mirror image of the lights.)
+// Read points as [x, height, front] or null in input units. x increases right and front increases toward the viewer.
+// Return { coords, tall, found }. x and z span -1 to 1 across the widest dimension. Height spans 0 to 1.
+// tall sets the height for the correct proportions. Reverse front because map depth increases away from the viewer.
 export function toLayout(points) {
   const count = points.length, found = points.filter(Boolean).length;
   const all = fillGaps(points, count).map((p) => p || [0, 0, 0]);
@@ -751,25 +720,21 @@ export function toLayout(points) {
   return { coords, tall: +Math.min(6, Math.max(0.02, high / half)).toFixed(4), found };
 }
 
-// One viewpoint: the light as the camera saw it, flat.
+// Use the single camera view as a flat map.
 export function flatMap(view) {
   return toLayout(view.parts.map((p) => (p ? [p.x, -p.y, 0] : null)));
 }
 
-// ---------- several films, one flat map ----------
+// Flat map from multiple passes
 //
-// A light of an odd shape, or one partly behind something, does not show all of itself from any one place. So a
-// flat map can be put together from several films ("passes"), each from wherever shows what the others missed.
-// The first film's picture is the map. A part it found stays where it found it, whatever later films say. A later
-// film adds only the parts not yet placed: the parts it shares with the map say how its picture lies against the
-// map's, and its new parts are carried across by that. In two steps: first the one squeeze and tilt that best lays
-// the film's picture on the map's (lay), which is all there is to it for a flat light seen from two places; then,
-// part by part, what the shared parts nearest in the picture are still off by (carry), since many a light is not
-// flat.
+// Use multiple passes if one recording cannot show all the LEDs.
+// Keep the positions from the first pass. Add only missing parts from later passes.
+// Use shared parts to find an affine transform from a new pass to the current map. See lay.
+// For lights with depth, add a local correction from nearby shared parts. See carry.
 //
-// views: what readFilm gave, in the order filmed. Returns { parts: [null or { id, x, y, pass }] in the first film's
-// picture (pass: which film placed it), seen, added: how many parts each film placed, loose: the films that share
-// too few parts with the rest to be laid against them, width, height }.
+// views contains the readFilm results in capture order.
+// Return parts in the first image, with id, x, y, and pass, or null.
+// Also return seen, added per pass, loose passes with insufficient overlap, width, and height.
 export function stackViews(views, options = {}) {
   const P = Math.max(...views.map((v) => v.parts.length)), power = options.power || 1.5, least = options.least || 4;
   const placed = new Array(P).fill(null), pass = new Array(P).fill(-1), added = views.map(() => 0), tied = views.map(() => false);
@@ -785,10 +750,10 @@ export function stackViews(views, options = {}) {
       const across = lay(pairs, Math.max(view.width, view.height), options);
       for (const p of pairs) { p.a = across(p.a); }
       for (const p of fresh) { p.a = across(p.a); }
-      // how far apart the shared parts lie in this picture: the measure of "near"
+      // Use the distance between shared parts to set the proximity scale.
       const nearest = pairs.map((p, i) => { let best = Infinity; pairs.forEach((q, j) => { if (j !== i) { best = Math.min(best, Math.hypot(p.a[0] - q.a[0], p.a[1] - q.a[1])); } }); return best; });
       const reach = (options.reach || 2) * Math.max(1, percentile(nearest, 0.5));
-      // a shared part that the others would have put somewhere else was misread in one film or the other: left out
+      // Omit a shared part if it disagrees with the fit from other parts.
       const off = pairs.map((p, i) => { const q = carry(pairs, p.a, reach, power, i); return Math.hypot(q[0] - p.b[0], q[1] - p.b[1]); });
       const fair = Math.max(5 * percentile(off, 0.5), 0.012 * Math.max(view.width, view.height));
       pairs.forEach((p, i) => { if (off[i] > fair) { p.w = 0; } });
@@ -801,9 +766,9 @@ export function stackViews(views, options = {}) {
     loose: tied.map((t, v) => (t ? -1 : v)).filter((v) => v >= 0), width: views[0].width, height: views[0].height };
 }
 
-// The squeeze and tilt that best lays the pairs' a on their b: what two pictures of a flat thing differ by. Where
-// the pairs cannot say (too few, or all along one line) it stays as near a plain turn, size and slide as they allow.
-// Returns the function that takes a point across.
+// Fit an affine transform from the a points to the b points.
+// With too few pairs or collinear pairs, keep as close as possible to rotation, scale, and translation.
+// Return the point transform.
 function lay(pairs, long, options = {}) {
   const n = pairs.length, mid = (key, i) => pairs.reduce((sum, p) => sum + p[key][i], 0) / n;
   const ma = [mid('a', 0), mid('a', 1)], mb = [mid('b', 0), mid('b', 1)];
@@ -827,7 +792,7 @@ function lay(pairs, long, options = {}) {
     const got = solve(M, plain.map((v) => mu * v), 9);
     if (!got || !(got[8] > 0)) { break; }
     h = Array.from(got);
-    // a pair far off what the rest agree on counts for less in the next round (one film or the other misread it)
+    // Give an outlier pair less weight on the next iteration.
     const off = pts.map(([x, y, u, v]) => { const q = at(h, x, y); return q ? Math.hypot(q[0] - u, q[1] - v) * sb : 1e9; });
     const fair = Math.max(2 * percentile(off, 0.5), 0.004 * long);
     off.forEach((o, i) => { weight[i] = 1 / (1 + (o / fair) ** 2); });
@@ -838,7 +803,7 @@ function lay(pairs, long, options = {}) {
   };
 }
 
-// Where the point q of one picture lies in the other, by the pairs { a: in this picture, b: in the other, w } near it.
+// Transform q between views with the nearby { a, b, w } point pairs.
 function carry(pairs, q, reach, power, skip) {
   let sw = 0, ax = 0, ay = 0, bx = 0, by = 0;
   const w = new Float64Array(pairs.length);
@@ -857,16 +822,16 @@ function carry(pairs, q, reach, power, skip) {
   });
   const det = sxx * syy - sxy * sxy, sum = sxx + syy, root = Math.sqrt(Math.max(0, sum * sum / 4 - det)), qx = q[0] - ax, qy = q[1] - ay;
   if (!(sum > 0)) { return [bx, by]; }
-  // turned, sized and slid: always to be had, and all there is to be had from parts that lie along one line
+  // Use the rotation, scale, and translation that collinear parts support.
   const re = (sxu + syv) / sum, im = (sxv - syu) / sum, plain = [bx + re * qx - im * qy, by + im * qx + re * qy];
   if (sum / 2 - root < 0.03 * (sum / 2 + root)) { return plain; }
-  // squeezed and sheared as well, as far as the parts round about are spread wide enough to say
+  // Use scale and shear corrections only if the local parts give sufficient coverage.
   const full = [bx + (sxu * syy - syu * sxy) / det * qx + (syu * sxx - sxu * sxy) / det * qy, by + (sxv * syy - syv * sxy) / det * qx + (syv * sxx - sxv * sxy) / det * qy];
   const trust = Math.min(1, ((sum / 2 - root) / (sum / 2 + root) - 0.03) / 0.12);
   return [plain[0] + trust * (full[0] - plain[0]), plain[1] + trust * (full[1] - plain[1])];
 }
 
-// ---------- small sums on small tables ----------
+// Small matrix operations
 
 export function eigen(a) {                                              // a symmetric table -> values, smallest first, and their vectors
   const n = a.length, A = a.map((r) => r.slice()), V = A.map((_, i) => A.map((__, j) => (i === j ? 1 : 0)));
@@ -920,15 +885,13 @@ function solve(H, g, n) {                                         // H x = g for
   return x;
 }
 
-// ---------- two pictures of the same parts ----------
-// Whatever two cameras see of the same points, the two pictures are tied by one rule (for every point, its place
-// in one picture puts it on one line of the other). The rule is found from the parts both pictures show, by
-// trying it on eight of them at a time and keeping the one most of the rest agree with. A part that does not agree
-// was misread in one picture or the other: this is the check that tells a true sighting from a false one, which
-// nothing in one picture alone can.
+// Geometry of two views
+// A point in one image determines a line in the other image.
+// Estimate this relation with samples of eight shared parts and select the fit with the most matches.
+// A disagreement identifies an error in at least one image. A single image cannot give this check.
 //
-// pairs: [[x1, y1, x2, y2]] in units of the picture's longer side, from its middle. Returns { F, fits: true or
-// false for each pair, good: how many fit } or null if there are too few to say (fewer than 12).
+// Use point pairs [x1, y1, x2, y2] relative to each image center in units of the longer side.
+// Return { F, fits, good }, or null if there are fewer than 12 pairs. fits gives one result per pair.
 function chance(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 function ruleFrom(pairs, pick) {                                  // the rule that fits these pairs best (eight or more)
   const mid = [0, 0, 0, 0];
@@ -944,10 +907,10 @@ function ruleFrom(pairs, pick) {                                  // the rule th
   }
   const f = eigen(M).vectors[0];
   let F = [[f[0], f[1], f[2]], [f[3], f[4], f[5]], [f[6], f[7], f[8]]];
-  // (such a rule has no way out for one direction: made so, by taking out what it does to the direction it does least to)
+  // Set the smallest singular value to zero to make a rank-two matrix.
   const least = eigen([0, 1, 2].map((a) => [0, 1, 2].map((b) => F[0][a] * F[0][b] + F[1][a] * F[1][b] + F[2][a] * F[2][b]))).vectors[0], Fv = times(F, least);
   F = F.map((row, a) => row.map((v, b) => v - Fv[a] * least[b]));
-  // back to the pictures' own measure: F = T2' F T1
+  // Convert back to the image coordinate systems with F = T2' F T1.
   const T1 = [[k1, 0, -k1 * mid[0]], [0, k1, -k1 * mid[1]], [0, 0, 1]], T2 = [[k2, 0, -k2 * mid[2]], [0, k2, -k2 * mid[3]], [0, 0, 1]];
   const FT = F.map((row) => [0, 1, 2].map((b) => row[0] * T1[0][b] + row[1] * T1[1][b] + row[2] * T1[2][b]));
   return [0, 1, 2].map((a) => [0, 1, 2].map((b) => T2[0][a] * FT[0][b] + T2[1][a] * FT[1][b] + T2[2][a] * FT[2][b]));
@@ -960,7 +923,7 @@ export function agreeing(pairs, options = {}) {
   const n = pairs.length, near = options.near || 0.004, luck = chance(options.seed || 7);
   if (n < 12) { return null; }
   let best = null;
-  // (as many tries as it takes to be all but sure of one with eight true pairs, going by the best so far)
+  // Use the current best fit to estimate the number of trials for eight correct pairs.
   let rounds = options.rounds || 6000;
   for (let round = 0; round < rounds; round++) {
     const pick = new Set();
@@ -983,13 +946,12 @@ export function agreeing(pairs, options = {}) {
   return { F: best.F, fits, good: fits.filter(Boolean).length };
 }
 
-// Which sightings of which parts can be believed, going by every two films that share enough parts to say.
-// views: what readFilm gave for each film. Returns { marks: for each view, a Map from part to 'true' (another film
-// agrees with it), 'false' (another film that agrees with most of this one disagrees with it) or 'alone' (no other
-// film to say); state: for each part 0 (no film found it), 1 (found, but not yet agreed by two films) or 2 (two
-// films agree where it is); pairs: [{ a, b, shared, good, sound }]; counts: [none, unsure, sure] }.
-// (Two films that share fewer than sixteen parts cannot check each other at all, as with any small light: a part
-// they both found is then taken as agreed. Two that share more and still keep no rule do not agree on anything.)
+// Check readings between pairs of passes with sufficient overlap.
+// Return marks per view: 'true' for agreement, 'false' for disagreement, or 'alone' without a check.
+// For each part, state is 0 if missing, 1 if found without confirmation, or 2 if two passes agree.
+// Return pairs as { a, b, shared, good, sound }, and counts as [none, unsure, sure].
+// With fewer than 16 shared parts, accept parts found in both views.
+// With enough shared parts but no valid geometry, the two views confirm none.
 export function checkViews(views, options = {}) {
   const P = Math.max(0, ...views.map((v) => v.parts.length));
   const spot = (v, p) => { const side = Math.max(v.width, v.height); return [(p.x - v.width / 2) / side, (p.y - v.height / 2) / side]; };
@@ -998,12 +960,12 @@ export function checkViews(views, options = {}) {
     for (let b = a + 1; b < views.length; b++) {
       const ids = [], both = [];
       views[a].parts.forEach((p, k) => { const q = views[b].parts[k]; if (p && q) { ids.push(k); both.push([...spot(views[a], p), ...spot(views[b], q)]); } });
-      // (options.memo: a Map to keep each two films' rule in, for films that carry a `stamp` of their own, so that
-      // asking again after one more film works out only what is new)
+      // options.memo caches pair fits for views that have a stamp.
+      // After another pass, calculate only the new pairs.
       const key = options.memo && views[a].stamp && views[b].stamp ? views[a].stamp + '|' + views[b].stamp : '';
       const rule = key && options.memo.has(key) ? options.memo.get(key) : agreeing(both, options);
       if (key) { options.memo.set(key, rule); }
-      // (eight pairs fit any rule, and a few more by chance: a rule is sound when plainly more agree than that)
+      // Require more matches than eight, because a fit uses eight points and a few can agree by chance.
       const sound = !!rule && rule.good >= 14 + 0.06 * both.length;
       pairs.push({ a, b, shared: both.length, good: rule ? rule.good : 0, sound, F: rule ? rule.F : null, ids, fits: rule ? rule.fits : null });
       if (!sound) { if (both.length < 16) { for (const k of ids) { agreed[k] = 1; } } continue; }
@@ -1024,10 +986,10 @@ export function checkViews(views, options = {}) {
   return { marks, state, pairs, counts };
 }
 
-// ---------- cameras ----------
-// A camera: where a point X of the room lands in its picture is (f x / z, f y / z) for (x, y, z) = R X + t, with x
-// to the right, y down and z out of the lens. Pictures are measured from their middle in units of their longer
-// side, so f is the lens's length in those units (0.78 is an ordinary phone camera).
+// Camera model
+// For camera coordinates (x, y, z) = R X + t, project X to (f x / z, f y / z).
+// x increases to the right, y down, and z away from the lens.
+// Image units use the longer image side. A typical phone focal length f is 0.78 in those units.
 
 const LENS = 0.78;
 function seeFrom(place, target) {                                // a camera at `place`, upright, looking at `target`
@@ -1057,12 +1019,13 @@ function meet(cams, f, sights) {                                  // the point n
   return X;
 }
 
-// Makes cameras and points agree with what was seen, a little better at each round. state: { f, cams, points: Map
-// id -> [x, y, z] }; sightings: [{ v, id, x, y, w }]. The first camera stays where it is. Returns the misfit left.
+// Adjust the cameras and points to decrease projection error.
+// state has f, cams, and points from id to [x, y, z]. sightings has { v, id, x, y, w } entries.
+// Keep one camera fixed. Return the remaining error.
 function agree(state, sightings, rounds, options = {}) {
   const ids = [...state.points.keys()], at = new Map(ids.map((id, i) => [id, i]));
   const V = state.cams.length, nc = 1 + 6 * (V - 1), n = nc + 3 * ids.length;
-  // (the camera that stays where it is: the first, unless the state says another; where each other's six numbers go)
+  // Keep the first camera fixed unless state identifies another. Index six values per other camera.
   const fixed = state.fixed || 0, slotOf = (v) => (v === fixed ? -1 : 1 + 6 * (v < fixed ? v : v - 1));
   const seen = sightings.filter((s) => at.has(s.id) && !state.cams[s.v].none);
   const scale = options.scale || 0.006, lens = options.lens || LENS, hold = options.hold === undefined ? 4 : options.hold;
@@ -1077,11 +1040,10 @@ function agree(state, sightings, rounds, options = {}) {
     return sum + hold * scale * scale * a * a * seen.length / 100;
   };
   let now = cost(), damp = 1e-3;
-  // Each round asks for a small move of every camera and every point at once. Done as one table of everything
-  // against everything, that is a table of thousands by thousands for a few hundred points, and minutes of sums.
-  // But a point only has to do with the cameras that saw it, never with another point: so each point is worked out
-  // of the table on its own (three numbers at a time), which leaves a small table for the lens and the cameras
-  // alone; the points' moves then follow from theirs. The same answer, in a thousandth of the sums.
+  // Each iteration finds a small change for every point and camera.
+  // One dense system needs a matrix with thousands of rows for several hundred points.
+  // A point depends only on the cameras that see it. Eliminate each point's three variables independently.
+  // Solve the smaller lens and camera system, then recover the point updates. This gives the same result with less work.
   const np = ids.length, U = new Float64Array(nc * nc), gc = new Float64Array(nc), Vp = new Float64Array(9 * np), gp = new Float64Array(3 * np), W = new Float64Array(nc * 3 * np);
   const J = [new Float64Array(10), new Float64Array(10)], h = 1e-6, step = new Float64Array(n), inv = new Float64Array(9), WV = new Float64Array(3);
   for (let round = 0; round < rounds; round++) {
@@ -1096,7 +1058,7 @@ function agree(state, sightings, rounds, options = {}) {
         for (let k = 0; k < 3; k++) { const t = cam.t.slice(); t[k] += h; slope(4 + k, { R: cam.R, t }, state.f, X); }
       }
       for (let k = 0; k < 3; k++) { const Y = X.slice(); Y[k] += h; slope(7 + k, cam, state.f, Y); }
-      // where each of the ten slopes belongs: the lens, this camera's six (none for the first camera), this point's three
+      // Index derivatives for the lens, six camera values, and three point values. The fixed camera has no variables.
       const base = slotOf(s.v);
       for (let a = 0; a < 7; a++) {
         const ia = a === 0 ? 0 : base < 0 ? -1 : base + a - 1;
@@ -1117,7 +1079,7 @@ function agree(state, sightings, rounds, options = {}) {
     gc[0] += pull * Math.log(state.f / lens); U[0] += pull;
     let moved = false;
     for (let attempt = 0; attempt < 6 && !moved; attempt++) {
-      // the small table: the cameras' own, less what each point takes out of it
+      // Use the camera matrix after elimination of the point variables.
       const S = Float64Array.from(U), rhs = Float64Array.from(gc), Vinv = new Float64Array(9 * np);
       for (let a = 0; a < nc; a++) { S[a * nc + a] = U[a * nc + a] * (1 + damp) + 1e-12; }
       let sound = true;
@@ -1161,25 +1123,22 @@ function agree(state, sightings, rounds, options = {}) {
   return now;
 }
 
-// ---------- building the answer up, film by film ----------
+// 3D reconstruction by pass
 //
-// Guessing how the person walked (in a ring, so far round each time) and letting everything settle at once works
-// when they did walk so. In a room, moving wherever shows the lights, the settling ends up somewhere else as often
-// as not, and somewhere different each time a film is added: lights jump about, and a map that was right goes
-// wrong. So, where films can check each other, the answer is built up instead, as is usual for this:
+// An initial camera ring can work for equal steps around the lights.
+// In a room, the camera can move to irregular positions. A global fit can move LEDs when it adds a pass.
+// If the views have sufficient overlap, calculate the map one pass at a time.
 //
-//   1. the two films that best fix each other's places are taken first. The rule that ties their pictures says how
-//      the second camera stood to the first (up to four ways, of which one puts the lights in front of both);
-//   2. each other film is then placed by the lights already placed that it sees (resect), whichever way the
-//      person had gone to take it, the lights it adds are placed, and all is settled a little;
-//   3. a film that cannot be placed so (too few placed lights in it, or it agrees with too few) is left out and
-//      said to be.
-// What is placed stays put but for the settling: a film added later is fitted to it, not it to the film.
+// 1. Select the pair that gives the best initial map.
+// Its geometry gives up to four relative camera positions. Select the one that puts points in front of both cameras.
+// 2. Use resect to place each later camera from known points, then add its new LEDs and adjust the fit.
+// 3. Report a pass as unused if it has too few known points or agrees with too few.
+// Fit each new pass to the existing map.
 
 const across = (A, B) => A.map((row) => [0, 1, 2].map((j) => row[0] * B[0][j] + row[1] * B[1][j] + row[2] * B[2][j]));
 const flipped = (A) => [0, 1, 2].map((i) => [0, 1, 2].map((j) => A[j][i]));
 
-// How the second camera may stand to the first, by the rule F between their pictures and the lens f: four ways.
+// Find up to four relative camera poses from F and the focal length f.
 function standings(F, f) {
   const k = [f, f, 1], E = F.map((row, i) => row.map((v, j) => k[i] * v * k[j]));
   const e = eigen(across(flipped(E), E)), v1 = e.vectors[2], v2 = e.vectors[1];
@@ -1192,8 +1151,8 @@ function standings(F, f) {
   return [[R1, u3], [R1, u3.map((x) => -x)], [R2, u3], [R2, u3.map((x) => -x)]].map(([R, t]) => ({ R, t }));
 }
 
-// Puts one camera where the placed points it sees say, a little better at each round (the points stay put).
-// seen: [{ X, x, y, w }]. Returns how many of them it then agrees with to within `near`.
+// Refine one camera pose with fixed points from seen: { X, x, y, w }.
+// Return the number of points within near of their observations.
 function settle(cam, f, seen, near, rounds = 15) {
   const scale = 0.006, h = 1e-6, off = (c, s) => { const q = shows(c, f, s.X); return [q[0] - s.x, q[1] - s.y, q[2]]; };
   const cost = (c) => seen.reduce((sum, s) => { const r = off(c, s); return sum + s.w * Math.log(1 + (r[0] * r[0] + r[1] * r[1]) / (scale * scale)) + (r[2] < 0.02 ? s.w : 0); }, 0);
@@ -1223,14 +1182,11 @@ function settle(cam, f, seen, near, rounds = 15) {
   return seen.filter((s) => { const r = off(cam, s); return r[2] > 0.02 && Math.hypot(r[0], r[1]) < near; }).length;
 }
 
-// Where a camera stood, from the placed points it sees (six or more): worked out straight from six of them at a
-// time, keeping the six most of the rest agree with, and then settled on all. Returns { cam, good } or null.
+// Find the camera pose from at least six known points.
+// Use samples of six points, select the largest agreement, then refine the pose. Return { cam, good } or null.
 //
-// The placed points a film sees are often a narrow patch of the light, nearly flat. A flat patch looks the same
-// from two places, one each side of it, so the points alone cannot say which the camera stood at, and the wrong
-// one agrees with them as well as the right one does. So the few best places that are truly different are all
-// kept, and `judge` (if given: a place -> how many of the film's sightings it accounts for, the lights not yet
-// placed among them) says which of those it was.
+// A nearly flat patch can give two camera positions on opposite sides.
+// Keep the best distinct positions. If available, use judge to count matches, including LEDs without 3D positions.
 function resect(f, seen, near, luck, starts, judge) {
   const n = seen.length;
   if (n < 6) { return null; }
@@ -1245,14 +1201,14 @@ function resect(f, seen, near, luck, starts, judge) {
       }
     }
     let q = eigen(M).vectors[0];
-    // back to the room's own measure, and the right way out of the lens
+    // Restore the room scale and correct the lens direction.
     let rows = [0, 1, 2].map((r) => { const a = q[4 * r] / size, b = q[4 * r + 1] / size, c = q[4 * r + 2] / size; return [a, b, c, q[4 * r + 3] - (a * mid[0] + b * mid[1] + c * mid[2])]; });
     const A = rows.map((r) => r.slice(0, 3)), turn = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) + A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
     if (!(Math.abs(turn) > 1e-300)) { return null; }
     if (turn < 0) { rows = rows.map((r) => r.map((x) => -x)); }
     const B = rows.map((r) => r.slice(0, 3)), e = eigen(across(flipped(B), B));
     if (!(e.values[0] > 1e-300)) { return null; }
-    // the nearest true turn to B: B (B'B)^-1/2
+    // Find the nearest rotation to B with B (B'B)^-1/2.
     const root = [0, 1, 2].map((i) => [0, 1, 2].map((j) => e.vectors.reduce((sum, vec, k) => sum + vec[i] * vec[j] / Math.sqrt(e.values[k]), 0)));
     const grow = (Math.sqrt(e.values[0]) + Math.sqrt(e.values[1]) + Math.sqrt(e.values[2])) / 3;
     return { R: across(B, root), t: rows.map((r) => r[3] / grow) };
@@ -1264,8 +1220,8 @@ function resect(f, seen, near, luck, starts, judge) {
     if (!cam) { return; }
     const g = good(cam), place = placeOf(cam);
     if (!best || g > best.good) { best = { cam, good: g }; }
-    // (the best few that stand in different places: nearer one another than a quarter of how far they are from the
-    // points is the same place)
+    // Keep the best distinct positions.
+    // Treat positions closer than one quarter of the camera distance to the points as the same position.
     const far = Math.hypot(place[0] - mid[0], place[1] - mid[1], place[2] - mid[2]);
     const like = kept.find((k) => Math.hypot(k.place[0] - place[0], k.place[1] - place[1], k.place[2] - place[2]) < 0.25 * far);
     if (like) { if (g > like.good) { like.cam = cam; like.good = g; like.place = place; } return; }
@@ -1282,11 +1238,10 @@ function resect(f, seen, near, luck, starts, judge) {
     if (best && best.good > 0.5 * n) { rounds = Math.min(rounds, round + 40); }
   }
   if (!best) { return null; }
-  // The other place a flat patch could have been seen from. Seen from far off, a flat patch looks the same from
-  // the place that mirrors the camera's in the patch's own upright (turned half way round the line that stands
-  // square on the patch at its middle, and half way round its own line of sight). Working a place out straight
-  // from six points cannot find it when the points are flat, and settling from the wrong side never crosses over:
-  // so it is made here from each place found, and settled like the rest.
+  // Calculate the alternate view of a flat patch.
+  // An alternate pose uses a half turn around the patch normal and a half turn around the line of sight.
+  // A calculation from six coplanar points cannot find the pose directly. Refinement cannot move across the patch.
+  // Make the alternate pose from each candidate and refine it with the same procedure.
   {
     const cov = [0, 1, 2].map((a) => [0, 1, 2].map((b) => seen.reduce((sum, q) => sum + (q.X[a] - mid[a]) * (q.X[b] - mid[b]), 0)));
     const n = eigen(cov).vectors[0], turn = (v) => { const d = 2 * dot(n, v); return [d * n[0] - v[0], d * n[1] - v[1], d * n[2] - v[2]]; };
@@ -1305,7 +1260,7 @@ function resect(f, seen, near, luck, starts, judge) {
     return { cam, good: good(cam) };
   };
   if (!judge) { const again = settled(best.cam); return again.good > best.good ? again : best; }
-  // each different place that agrees with nearly as many of the placed points as the best does, settled, and judged
+  // Refine and score distinct positions that fit almost as many points as the best current position.
   let pick = null;
   for (const k of kept.filter((c) => c.good >= Math.max(6, 0.7 * best.good))) {
     const one = settled(k.cam), cam = one.good >= k.good ? one.cam : k.cam, score = judge(cam);
@@ -1314,14 +1269,14 @@ function resect(f, seen, near, luck, starts, judge) {
   return pick || best;
 }
 
-// The answer built up film by film. sightings: [{ v, id, x, y, w }] (those another film contradicts already left
-// out); check: checkViews' answer. Returns { state: { f, cams, points, fixed }, left: the films not placed } or null.
+// Build the map one pass at a time from sightings { v, id, x, y, w }, after the agreement check.
+// check contains the checkViews result. Return { state: { f, cams, points, fixed }, left } or null.
 function buildWith(views, sightings, check, options, lenses) {
   const V = views.length, near = options.near3 || 0.008, luck = chance(options.seed || 11);
   const of = views.map(() => new Map());
   for (const s of sightings) { of[s.v].set(s.id, s); }
   const blank = () => views.map(() => ({ R: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], t: [0, 0, 0], none: true }));
-  // -- 1. the two films to begin with: of the few that share most, the two that place most lights well between them --
+  // 1. Select the high-overlap pair that gives reliable positions for the most LEDs.
   const sound = check.pairs.filter((p) => p.sound && p.F).sort((a, b) => b.good - a.good).slice(0, 4);
   let begun = null;
   for (const pair of sound) {
@@ -1343,8 +1298,7 @@ function buildWith(views, sightings, check, options, lenses) {
       state.cams[pair.b] = pick.stand;
       const both = sightings.filter((s) => (s.v === pair.a || s.v === pair.b) && state.points.has(s.id));
       agree(state, both, 10, options);
-      // how many lights the two then place well: seen where they should be from both, in front of both, and
-      // from far enough apart that their distance means something
+      // Count points with good projections in front of both cameras and sufficient angle between their lines of sight.
       const placeB = timesT(state.cams[pair.b].R, state.cams[pair.b].t).map((x) => -x);
       let well = 0;
       for (const [id, X] of state.points) {
@@ -1379,8 +1333,8 @@ function buildWith(views, sightings, check, options, lenses) {
     }
   };
   const active = () => sightings.filter((s) => placed.has(s.v));
-  // How many of a film's sightings a place for its camera accounts for: the placed lights it sees where they should
-  // be, and the lights not yet placed whose line of sight from there meets the line of sight of a placed film.
+  // Score an estimated camera pose with known and unknown points.
+  // Count known points at their expected positions. Count unknown points that triangulate with a placed view.
   const judgeFor = (v) => (cam) => {
     let n = 0;
     for (const [id, s] of of[v]) {
@@ -1399,7 +1353,7 @@ function buildWith(views, sightings, check, options, lenses) {
   };
   tidy(); grow();
   agree(state, active(), 8, options);
-  // -- 2. the other films, each placed by the placed lights it sees: the one that sees most of them next --
+  // 2. Add remaining cameras in order of visible known points.
   const failed = new Set();
   for (;;) {
     let next = -1, most = 0;
@@ -1412,9 +1366,8 @@ function buildWith(views, sightings, check, options, lenses) {
     if (next < 0 || most < 8) { break; }
     const seen = [];
     for (const [id, s] of of[next]) { if (state.points.has(id)) { seen.push({ X: state.points.get(id), x: s.x, y: s.y, w: s.w }); } }
-    // (Two films alone say little about the lens, and with the lens off the lights they place are off too, most of
-    // all in how far away they are: a third film may then fit them only roughly. It is taken at a rougher fit, and
-    // the settling that follows, lens and all, puts it right; were it not truly a fit, it would not fit even so.)
+    // Two views give limited focal-length data. An incorrect value can cause depth error.
+    // Accept a less exact fit for the third view and refine all variables, including focal length.
     const starts = [...placed].map((v) => state.cams[v]);
     let found = resect(state.f, seen, near, luck, starts, judgeFor(next));
     if (!found || found.good < Math.max(8, 0.3 * seen.length)) { found = resect(state.f, seen, 3 * near, luck, starts, judgeFor(next)); }
@@ -1428,8 +1381,7 @@ function buildWith(views, sightings, check, options, lenses) {
   }
   agree(state, active(), 15, options);
   tidy();
-  // How well the answer fits what was seen: of the placed films' sightings, how far the usual one and the worse ones
-  // are from where the answer puts them, made worse by how many it does not account for at all.
+  // Score the projection errors and the number of observations with no match.
   const off = [];
   let all = 0;
   for (const s of active()) { all++; const X = state.points.get(s.id); if (X) { const q = shows(state.cams[s.v], state.f, X); if (q[2] > 0.02) { off.push(Math.hypot(q[0] - s.x, q[1] - s.y)); } } }
@@ -1438,13 +1390,10 @@ function buildWith(views, sightings, check, options, lenses) {
   return { state, left: views.map((_, v) => v).filter((v) => !placed.has(v)), pair: [begun.pair.a, begun.pair.b], well: begun.well, score };
 }
 
-// The answer built up film by film (buildWith), from more than one beginning. Two films alone hardly say what the
-// lens is, and begun with the wrong one the lights those two place are off, most of all in how far away they are;
-// a third film may then be fitted to them wrongly, and everything after it settles round that mistake. (Seen on a
-// pretend tree filmed from six places: begun with a lens of 0.5 where it was 0.77, the cameras ended up all on one
-// side of it, with what was seen still fitting to 0.6 of a pixel.) So it is built from each of three lenses in turn,
-// unless the lens is known, and the best is kept: the one that leaves fewest films out, and of those the one that
-// fits what was seen best.
+// Run buildWith for multiple initial focal lengths if the lens is unknown.
+// With two views, an incorrect focal length can cause depth error and an incorrect pose for the third view.
+// A six-view tree simulation with 0.5 instead of 0.77 put the cameras on the same side with a 0.6 px fit.
+// Select the result with the fewest unused passes. For equal counts, use the best fit.
 function buildUp(views, sightings, check, options = {}) {
   let best = null;
   for (const lens of options.lens ? [options.lens] : [0.72, 1.0, 0.5]) {
@@ -1454,20 +1403,17 @@ function buildUp(views, sightings, check, options = {}) {
   return best;
 }
 
-// Several viewpoints -> the light in 3D. views: what readFilm gave for each place the light was filmed from, in
-// the order they were filmed, walking round the light. options.turn: about how far round each move was, in
-// degrees (as the person was asked to move), if that is known; options.way: 1 if they moved to their right
-// (anticlockwise seen from above), -1 to their left, 0 if that is not known.
-// Returns { ok, problem, coords, tall, parts, found (placed from two places or more), once (placed from one),
-// miss (how far, in pixels, the answer is from what was seen: the usual part), turn and way (how the answer has the
-// person walking), bearings (where each camera stood, in degrees round from the first), places (where each camera
-// stood, in the measure of `points`), lens, unsure, built (was it built up film by film), left (the films that
-// could not be placed, and were left out) }.
-// unsure: two places with no word of how far apart they were; two pictures alone cannot tell how far round the
-// second was taken from, only that it was. The map's depth is then a guess: ask, or film from a third place.
+// Calculate a 3D map from the readFilm results in capture order.
+// options.turn gives the approximate angle per step in degrees.
+// options.way is 1 for right (counterclockwise from above), -1 for left, and 0 if unknown.
+// Return ok, problem, coords, tall, parts, and counts found from multiple views or once from one view.
+// miss is the typical error in pixels. turn and way describe camera movement.
+// bearings gives the angle from the first camera. places gives the camera positions in point units.
+// lens gives the focal length. built indicates sequential reconstruction. left lists unused views.
+// unsure indicates two views with unknown separation. Supply the angle or use a third view.
 export function solve3d(views, options = {}) {
-  // (options.lensHint: the lens this camera turned out to have the last time, if known. Two films alone hardly
-  // say what the lens is, so a map from few films is far steadier for being told.)
+  // options.lensHint supplies a known focal length from an earlier map.
+  // This can make a map from few views more stable.
   if (options.lensHint && !options.lens) { options = { ...options, lens: options.lensHint, hold: options.hold === undefined ? 40 : options.hold }; }
   const P = Math.max(...views.map((v) => v.parts.length));
   if (views.length < 2) { return { ok: false, problem: 'Film the light from at least two places for a 3D map.' }; }
@@ -1482,10 +1428,9 @@ export function solve3d(views, options = {}) {
     sightings.push({ v, id: p.id, x: (p.x - view.width / 2) / side, y: (p.y - view.height / 2) / side, w: Math.min(1, Math.max(0.15, p.weight / usual)) });
     count[p.id]++;
   }));
-  // A sighting that another film disagrees with is not built on (checkViews): a misread part would otherwise be
-  // put somewhere in mid air, and drag the cameras with it. (It may be taken back later, once the cameras are
-  // placed and can judge it better.) Where two films share too few parts to check each other, as with a small
-  // light, their sightings are taken as they are.
+  // Omit positions that disagree with another view in checkViews.
+  // A false reading can change estimated camera positions. Recheck omitted points after camera placement.
+  // Accept the observations from pairs with insufficient overlap for an agreement check.
   const check = options.check === false ? null : checkViews(views, options);
   const checked = !!check && check.pairs.some((p) => p.sound);
   const doubted = [];
@@ -1505,10 +1450,8 @@ export function solve3d(views, options = {}) {
     for (const s of sightings) { const X = state.points.get(s.id); if (!X || state.cams[s.v].none) { continue; } const p = shows(state.cams[s.v], state.f, X); all.push(Math.hypot(p[0] - s.x, p[1] - s.y) * long); if (p[2] < 0.05) { behind++; } }
     return { miss: percentile(all, 0.5), worst: percentile(all, 0.9), behind, seen: all.length };
   };
-  // Where films can check each other, the answer is built up film by film (buildUp). Where they cannot, or two
-  // films place too few lights between them to build on (a light of few parts, or one of which each film sees
-  // little: forty lights and more are wanted), every sensible guess at how the person walked round is tried, and
-  // the one the pictures agree with best is kept, which serves such lights better.
+  // Use buildUp if the views pass the geometry check and the first pair places at least 40 lights.
+  // Otherwise try possible camera paths and keep the result with the best fit.
   let tried = [], left = [];
   const built = checked && options.build !== false ? buildUp(views, sightings, check, options) : null;
   if (built && built.state.points.size >= 6 && (built.well >= (options.wellEnough || 40) || options.build === true)) {
@@ -1540,9 +1483,8 @@ export function solve3d(views, options = {}) {
   const told = (t) => (options.way && t.guess.way && t.guess.way !== options.way ? 1.35 : 1) * (t.miss + 0.3 * t.worst) * (1 + 3 * t.behind / Math.max(1, t.seen));
   tried.sort((a, b) => told(a) - told(b));
   const best = tried[0];
-  // Once the cameras are placed, they are a better judge of a sighting than two films were on their own: a
-  // sighting that was doubted is taken back if its line of sight meets another's of the same part (or passes
-  // where the part has been put).
+  // After camera placement, recheck omitted observations with their lines of sight.
+  // Accept a reading if its line of sight meets another ray for that LED or passes near the known position.
   const takeBack = () => {
     if (!doubted.length) { return; }
     const state = best.state, limit = Math.max(3, 4 * grade(state).miss) / long, posed = new Set(sightings.map((s) => s.v)), groups = new Map();
@@ -1570,7 +1512,7 @@ export function solve3d(views, options = {}) {
       (byId.get(q.id) || byId.set(q.id, []).get(q.id)).push(q);
     }
   };
-  // finish the best one off, with parts added that have come into reach, and outliers put aside
+  // Refine the best result with the additional points and without outliers.
   for (let pass = 0; pass < 3; pass++) {
     for (const [id, list] of byId) { if (!best.state.points.has(id) && list.length >= 2) { const X = meet(best.state.cams, best.state.f, list.map((s) => [s.v, s.x, s.y, s.w])); if (X) { best.state.points.set(id, X); } } }
     takeBack();
@@ -1579,12 +1521,12 @@ export function solve3d(views, options = {}) {
     for (const s of sightings) { const X = best.state.points.get(s.id); if (X) { const p = shows(best.state.cams[s.v], best.state.f, X); if (Math.hypot(p[0] - s.x, p[1] - s.y) > limit) { s.w = Math.min(s.w, 0.02); } } }
   }
   const end = grade(best.state);
-  // -- stand it up: up is up for the cameras (held upright), front is where the first one stood --
+  // Align up with the cameras and face the map toward the first camera.
   const state = best.state;
   let up = [0, 0, 0];
   for (const c of state.cams) { if (!c.none) { up = up.map((v, i) => v - c.R[1][i]); } }
   up = unit(up);
-  // (a part put far outside all the rest is a mistake that got through: left out, to be placed along the wire)
+  // Omit outliers far outside the other LEDs. Estimate their positions along the wire.
   {
     const all = [...state.points.values()], mid = [0, 1, 2].map((i) => percentile(all.map((X) => X[i]), 0.5));
     const out = (X) => Math.hypot(X[0] - mid[0], X[1] - mid[1], X[2] - mid[2]), wide = 3 * percentile(all.map(out), 0.9);
@@ -1600,13 +1542,11 @@ export function solve3d(views, options = {}) {
   const lift = dot(front, up);
   front = unit(front.map((v, i) => v - lift * up[i]));
   const right = cross(up, front);
-  // A part seen from one place only is somewhere along that one line of sight. How far along: as far from that
-  // camera as the placed parts nearest it in that camera's picture (what looks close together on a solid thing is
-  // about as far away). Failing those, where the wire, running between the placed parts either side, comes nearest.
+  // An LED seen once must lie along its line of sight.
+  // Estimate its distance from nearby points in that image or from the wire between known adjacent positions.
   //
-  // Where films check each other, a part seen from one place only has had no check, and may be a misreading. It
-  // is believed only if its line of sight passes where the wire has room for the part: near the straight run
-  // between the placed parts either side of it on the wire.
+  // A single-view observation has no independent geometry check.
+  // Accept it if its line of sight passes near the segment between the surrounding known wire positions.
   const along = fillGaps(Array.from({ length: P }, (_, k) => state.points.get(k) || null), P), once = new Map();
   const placedCams = new Set(sightings.map((s) => s.v));
   const lone = sightings.filter((s) => count[s.id] === 1 && placedCams.has(s.v)).map((s) => [s, checked]);
@@ -1616,10 +1556,8 @@ export function solve3d(views, options = {}) {
     while (b < P && !state.points.has(b)) { b++; }
     return a >= 0 && b < P ? Math.hypot(...state.points.get(a).map((v, i) => v - state.points.get(b)[i])) : 0.25 * size;
   };
-  // Or, where a whole stretch of the wire is seen from one place only (the side of a solid thing that only one film
-  // faces), so that the wire's straight run between the placed parts either side cuts through the thing and says
-  // nothing: it is believed if it sits where the wire runs in its own film's picture, close to a part next to it
-  // on the wire that the same film shows. A misreading lands anywhere in the picture, not beside its neighbors.
+  // If one view sees a whole section, the segment can cross a solid object.
+  // In that case, accept a position near its immediate wire neighbor in the same image.
   const inFilm = views.map(() => new Map());
   for (const s of sightings) { inFilm[s.v].set(s.id, s); }
   const stride = inFilm.map((map) => { const gaps = []; for (const [id, a] of map) { const b = map.get(id + 1); if (b) { gaps.push(Math.hypot(a.x - b.x, a.y - b.y)); } } return percentile(gaps, 0.5) || 0; });
@@ -1640,9 +1578,8 @@ export function solve3d(views, options = {}) {
         if (reach > 0.05 && off <= 0.6 * roomFor(s.id) + 0.03 * size) { once.set(s.id, foot); continue; }
       }
       if (!besideWire(s)) { continue; }
-      // (how far off: as far from this camera as the wire is there, going by the placed parts either side of it on
-      // the wire. The wire's own depth, not that of whatever is beside it in the picture: a string hung about a
-      // room has near strands in front of far ones.)
+      // Estimate depth from the known positions on each side in wire order.
+      // Nearby image points can be on separate strands at different depths.
       let a = s.id - 1, b = s.id + 1;
       while (a >= 0 && !state.points.has(a)) { a--; }
       while (b < P && !state.points.has(b)) { b++; }
@@ -1670,7 +1607,7 @@ export function solve3d(views, options = {}) {
   const points = new Array(P).fill(null);
   for (const [id, X] of [...state.points, ...once]) { const d = X.map((v, i) => v - middle[i]); points[id] = [dot(d, right), dot(d, up), dot(d, front)]; }
   const layout = toLayout(points);
-  // how far round each camera stood from the first, as the answer has it (for the person to check against what they did)
+  // Camera bearings relative to the first camera, for comparison with the actual path.
   const bearings = state.cams.map((c) => { if (c.none) { return NaN; } const place = timesT(c.R, c.t).map((v, i) => -v - middle[i]); return Math.atan2(dot(place, right), dot(place, front)) * 180 / Math.PI; });
   const stood = bearings.filter((b) => !isNaN(b)), moves = stood.length > 1 ? stood.slice(1).map((b, i) => ((b - stood[i] + 540) % 360) - 180) : [0];
   const turn = moves.reduce((s, m) => s + m, 0) / moves.length;

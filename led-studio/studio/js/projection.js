@@ -20,8 +20,8 @@ export function projectionControl(layer, { coords, room, selection, height, dept
   const section = element('section', { className: 'wz-plane' },
     element('label', { className: 'wz-plane-head' }, enabled, 'Projection plane'));
   enabled.onchange = () => {
-    // Keep the map's height with a single-device layer, so phones and published effects use
-    // the same angle even when the user's chosen display height differs from the default.
+    // Keep the device map height for a single-device layer.
+    // This gives the same angle in the Remote and in published effects when the display height changes.
     if (enabled.checked) { layer.plane = Projection.clean({ yaw: 0, pitch: 0, height: room ? undefined : height }); }
     else { delete layer.plane; }
     changed(true);
@@ -146,8 +146,8 @@ export function projectionControl(layer, { coords, room, selection, height, dept
     set({ yaw: Math.abs(pitch) === 90 ? yaw : yaw > 0 ? yaw - 180 : yaw + 180, pitch: -pitch }, true);
   };
 
-  // Capture just the plane gesture. Camera mode, middle-button pan and the
-  // wheel continue to use TreeViewer. Commit a drag as a single undo step.
+  // Capture only the plane gesture.
+  // Keep TreeViewer controls for camera mode, middle-button pan, and the wheel. Save a drag as one undo step.
   const listen = (type, handler) => view.addEventListener(type, handler, { capture: true, signal: events.signal });
   listen('pointerdown', e => {
     if (!active || orbit || e.button !== 0) { return; }

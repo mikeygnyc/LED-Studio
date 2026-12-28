@@ -49,9 +49,9 @@ function save(path, options) {
 const scene = { id: 'yard', frameRates: { devices: structuredClone(devices) } };
 const scenes = { list: [scene] };
 const app = runInNewContext([
-  section(studio, 'function el(tag', '// If a PIN'),
-  section(studio, 'let connectionSeen =', '// Sends one change'),
-  section(studio, 'const rateWarningId =', '// The Devices page'),
+  section(studio, 'function el(tag', 'const plainFetch ='),
+  section(studio, 'let connectionSeen =', 'async function changeScenes('),
+  section(studio, 'const rateWarningId =', 'function drawDevices('),
   'let rateWrite = 0; connectionSeen = connectionKey(scenes.list); ({ frameRatePicker, watchConnection })'
 ].join('\n'), { ...base, scenes, fetch: save, $: () => ({}), refreshRates() {}, loadScenes() {},
   readScenes: () => ({scenes: scenes.list}), drawDevices() { assert.fail('Rebuilt the focused device list'); } });

@@ -1,5 +1,5 @@
-// Flat layers share the same preparation and playback in Studio and on mobile.
-// x runs left to right, y top to bottom. s follows the perimeter from the lower left.
+// Use the same flat layer preparation and render functions in Studio and the Remote.
+// x increases to the right and y increases down. s follows the perimeter from the bottom left.
 var FlatFit = (function () {
   'use strict';
   const { abs, min, max, sin, cos, PI, floor, hypot, atan2, pow, round } = Math;
@@ -45,8 +45,8 @@ var FlatFit = (function () {
   function pathFor(fit, type) {
     return fit?.path || (type === 'outline-line' ? { points: [[0, 0.5], [1, 0.5]] } : null);
   }
-  // A fit belongs to the artwork, never to the device map. Store only deviations
-  // from the original fit, keyed by stable device id when a layer repeats.
+  // Store fit changes with the layer artwork.
+  // For a repeated layer, use the stable device ID as the key.
   const fields = {
     width: [5, 400, 100], height: [5, 400, 100], x: [-200, 200, 0], y: [-200, 200, 0],
     rotation: [-180, 180, 0], skewX: [-60, 60, 0], skewY: [-60, 60, 0]

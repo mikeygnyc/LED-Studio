@@ -1,6 +1,6 @@
-// The setup wizard: finds the lights on the network, lets the user choose a group (or one set), reads its
-// 3D map from the lights and stores the result as this server's setup. It opens by itself the first time LED Studio
-// is used and can be opened again from "Setup Wizard". It only reads from the lights; nothing on them changes.
+// Find lights and let the user select one device or a group.
+// Read the 3D map and save the server configuration. Open automatically at first startup.
+// To open it again, select Setup Wizard. The wizard reads data from the lights.
 import { TreeViewer } from './viewer.js';
 import { sceneShape } from './shape.js';
 import { qrSvg } from './qr.js';
@@ -25,16 +25,15 @@ async function ask(path, body, scene = open?.status?.scene) {
   return JSON.parse(text);
 }
 
-// Every scene with its devices, so "Previously added" can show all the lights that are set up, not only the
-// ones in the scene that is open.
+// Include devices in all scenes so Previously added shows the full device list.
 async function fetchScenes(w) {
-  try { w.scenes = ((await (await fetch('api/scenes')).json()).scenes || []).filter((s) => s.setup); } catch (err) { /* keeps what it had */ }
+  try { w.scenes = ((await (await fetch('api/scenes')).json()).scenes || []).filter((s) => s.setup); } catch (err) { /* Keep the last device list. */ }
 }
 
 let open = null;      // the wizard that is showing, if any
 
-// status: what the server says about its setup now. firstRun: nothing is set up yet. The first screen can always
-// be closed (the X in its corner, or Escape); once lights have been saved the only way on is to load the page again.
+// status is the current server setup. firstRun means the server has no setup.
+// Close the first screen with its X button or Escape. After a save, reload the page to continue.
 export function openSetup(status, firstRun) {
   if (open) { return; }
   const w = { status, firstRun, found: null, extra: [], choice: null, read: null, viewer: null, alive: true, frame: 0, scenes: null, at: '', into: '' };
@@ -261,9 +260,10 @@ function choose(w, problem) {
   if (only.length === 1 && !list.firstElementChild.disabled) { pick(only[0], list.firstElementChild); }
 }
 
-// ---------- Govee lights: find one, say how many sections it has, and (for a strip that was cut) where it ends ----------
-// A Govee light does not say either of those, so they are asked. These join the ordinary steps again at "Does
-// this look like your lights?". Nothing on the light is changed.
+// Govee device setup
+// The wizard asks for the section count and, for a cut strip, the last section.
+// The device does not report these values. Continue at Does this look like your lights?
+// These steps do not change the device configuration.
 
 
 async function goveeFind(w) {
@@ -358,9 +358,9 @@ function goveeShape(w, problem) {
     return;
   }
   if (d.pixels) {
-    // A light LED Studio knows LED by LED (a net, a string of bulbs): it is drawn with all of them, in its own shape
-    // if it has one. What is asked: how many colors to send it at a time (it may take fewer than it has LEDs, and
-    // then each color goes to an even run of them), and for a shape, the order its LEDs are wired in.
+    // Draw each LED of a known light, in its fixed shape if available.
+    // Ask for the number of colors per frame. If this is less than the LED count, each color controls an even LED range.
+    // For a fixed shape, also ask for the wiring order.
     sections.max = Math.min(100, d.pixels);
     const order = d.shaped ? el('select', { id: 'govee-order' }) : null;
     if (order) {
@@ -409,8 +409,8 @@ function goveeShape(w, problem) {
     ].filter(Boolean));
     return;
   }
-  // How far apart its lights are: LED Studio knows it for some kinds; for the rest it has to be told, so that the
-  // Scene Builder can draw the light at its real length and bend it without stretching it.
+  // Read the spacing from the catalog or ask the user.
+  // The Scene Builder uses spacing to keep the physical length of the light when it bends.
   const gap = el('input', { type: 'number', min: 0.2, max: 200, step: 0.01, value: g.spacing || '', id: 'govee-gap', inputMode: 'decimal', placeholder: 'cm' });
   if (d.fixed) { sections.value = d.fixed; sections.readOnly = true; }
   if (d.sections > 100) { sections.max = d.sections; }      // a kind known to take more than the usual most
@@ -431,8 +431,8 @@ function goveeShape(w, problem) {
   ]);
 }
 
-// "Has it been cut shorter?" A strip that has is taken to "Find the last light". So is any light whose number of
-// sections is not known for certain, since that step is also what shows whether the light takes the number.
+// Has it been cut shorter? opens Find the last light for a cut strip.
+// Use the same test to verify the number of sections if the count is not known.
 function goveeCut(w) {
   const g = w.govee, d = g.device;
   const sure = d.fixed || (d.sections && g.sections === d.sections && d.tries && d.tries[0] === d.sections);
@@ -448,10 +448,9 @@ function goveeCut(w) {
   ]);
 }
 
-// "Find the last light": one section is lit white (the rest dim blue) and stepped along the light from here, by
-// someone who can see it. It shows that the light takes this number of sections at all, and, for a strip that has
-// been cut short, where it really ends: a cut strip still spreads its colors over every section it was made with,
-// so the ones past the cut are simply not there.
+// Find the last light sets one section to white and the others to dim blue.
+// Move the white section while you look at the device. The test checks the frame section count and identifies the last section.
+// A cut strip still expects a color for each original section, including sections after the cut.
 async function goveeLast(w, problem) {
   const g = w.govee, d = g.device;
   if (!(g.sections >= 1 && (g.sections <= 100 || g.sections === d.sections))) { goveeShape(w, 'The number of sections must be between 1 and 100.'); return; }
@@ -522,17 +521,17 @@ async function goveeLast(w, problem) {
   go(k);
 }
 
-// ---------- Govee lights with a shape of their own: finding the order their LEDs are wired in ----------
-// Makers do not say it, and it cannot be read from the light (the maker's own app never needs it: the light itself
-// turns a section number into LEDs). So one color of a frame is lit white at a time, and someone who can see the
-// real light clicks, on a flat map of it, an LED that is white. A few clicks tell which of the usual orders it is
-// (the server works that out: wiring.py); a light wired in none of them can be mapped by hand, color by color.
-// What is found is checked by running the white along the light beside the map.
+// Wiring order of a Govee light with a fixed shape
+// The light converts section numbers to LED positions. The manufacturer and device do not supply the wiring order.
+// Set one section to white, then select one white LED on the flat map.
+// wiring.py uses the selections to find a standard order. For another order, select the positions for each section.
+// Move the white section along the light to compare with the map.
 
 const MAP_INK = { back: '#0b1020', led: '#3b4d75', lit: '#ffffff', glow: 'rgba(255, 255, 255, .32)', mark: '#60a5fa', done: '#34d399', text: '#0b1020' };
 
-// Draws a light's flat map on a canvas. map.spots: [[across, down]] from 0 to 1. lit: spots drawn white; marks: spot ->
-// label (the ones clicked); done: spots drawn as dealt with. Returns the way to tell which spot a point is nearest.
+// Draw the flat light map on a canvas. map.spots uses [x, down] from 0 to 1.
+// lit gives white positions. marks gives labels for selected positions. done gives completed positions.
+// Return a function that finds the closest position to a point.
 function drawMap(canvas, map, { lit = new Set(), marks = new Map(), done = new Set() } = {}) {
   const ratio = window.devicePixelRatio || 1;
   const wide = canvas.clientWidth || 300, high = Math.round(Math.min(520, Math.max(150, wide / map.wide)));
@@ -576,8 +575,8 @@ async function goveeOrder(w) {
   if (!d || !d.shaped) { goveeShape(w); return; }
   w.at = 'govee-order';
   const unit = d.unit || 'LEDs', one = unit.replace(/s$/, '');
-  // how: 'live' (a frame of colors, as effects are played), or the Govee app's own command: 'list' or 'mask'.
-  // parts: how many colors (or app sections) the light is divided into for that. clicks: [[color, spot]].
+  // how selects live frames or the Govee Home 'list' or 'mask' command.
+  // parts gives the color or section count. clicks gives [color, spot] pairs.
   const st = { how: 'live', parts: g.sections, clicks: [], tried: [], k: null, map: null, runs: [], leds: d.pixels, found: null, none: false,
     hand: null, lit: new Set(), chase: 0, checked: false, busy: false, pick: () => -1 };
   w.orderState = st;
@@ -844,9 +843,9 @@ async function goveeRead(w) {
   check(w);
 }
 
-// ---------- lights on a Hue bridge: find the bridge, be let in, choose an entertainment area ----------
-// These join the ordinary steps again at "Does this look like your lights?". The bridge is only read from; the
-// one thing that changes on it is that it adds LED Studio to the apps it lets in, once its button is pressed.
+// Hue Bridge discovery, pairing, and entertainment area selection
+// Continue at Does this look like your lights?
+// Pairing adds LED Studio to the bridge after the button press. The other steps read data.
 
 const where = (ip) => String(ip).split('#')[0];      // an area's address is its bridge's address and the area's id
 
@@ -1128,8 +1127,8 @@ function check(w, problem) {
   ], [
     ['Back', w.back || (() => choose(w)), 'quiet'],
     placeholder ? ['Map later', () => save(w, r, true)] : [strings ? 'Read map from controller' : 'Read again', w.again || (() => { w.reread = true; read(w); })],
-    // (once the controller's map has been read again there is a way on with that map, as well as mapping here)
-    // (a Govee light can be mapped with the phone's camera too: its own way on is beside the usual one)
+    // After a controller map refresh, offer its map and camera mapping.
+    // For Govee, offer camera mapping next to the usual option.
     !strings && canMap(r) ? ['Map with LED Studio', () => save(w, r)] : null,
     [strings ? 'Map with LED Studio' : 'Use these lights', () => save(w, r, !strings), strings && w.reread && !placeholder ? '' : 'primary'],
     strings && w.reread && !placeholder ? ['Continue', () => save(w, r, true), 'primary'] : null
@@ -1182,9 +1181,8 @@ const isStrings = (r) => (r.controllers || []).every((c) => !c.kind);
 // Lights the phone's camera can map: strings, and Govee lights (each section a Govee light colors on its own is found).
 const canMap = (r) => (r.controllers || []).every((c) => !c.kind || c.kind === 'govee');
 
-// After "Map with LED Studio": where a phone opens the mobile view to map the lights (the secure address, which
-// its camera needs), and where it opens it the rest of the time. False if the server has no secure port: the
-// usual last step is shown then.
+// After Map with LED Studio, show the HTTPS camera mapping address and the standard Remote address.
+// Return false if there is no HTTPS port. In that case, show the standard last step.
 async function mapWith(w) {
   let at = null;
   try { at = await (await fetch('api/advanced')).json(); } catch (err) { /* an older server */ }

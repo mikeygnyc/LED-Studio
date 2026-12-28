@@ -1,32 +1,40 @@
 #!/usr/bin/env python3
-"""LED Studio and its mobile view: one small server for Twinkly lights.
+"""Serve LED Studio and the Remote from one Python 3 process.
 
-Runs on any machine on the home network (Python 3, no extra packages). It serves two separate pages:
-  * http://<this machine's address>:<port>/          the mobile view: phones open it and tap a design.
-  * http://<this machine's address>:<port>/studio/   LED Studio: the 3D simulator and effect editor, for a PC browser.
+The server uses the Python standard library. Connect it to the same network as the lights.
+Open http://<address>:<port>/ for the Remote. Use it on a phone to start a design.
+Open http://<address>:<port>/studio/ for the 3D view and effect editor.
 
-The lights are organised into scenes. A scene is one group of lights with a name ("Christmas tree", "Window"),
-and has its own designs, playlist, timers and settings. Each scene is run by its own copy of engine.py; this file
-keeps the list of scenes, looks after the optional PIN, and passes every request on to the engine for the scene
-that phone or browser has chosen (remembered in a cookie: led_scene for the mobile view, led_studio_scene for
-LED Studio). All the talking to the lights is in engine.py; see the notes at the top of that file.
+A scene is a named group of lights. Each scene has its own designs, playlist, timers, and settings.
+The server loads a copy of engine.py for each scene. It sends requests to the selected scene.
+The led_scene cookie identifies the Remote scene. led_studio_scene identifies the Studio scene.
+The server controls optional PIN access. engine.py controls communication with the lights.
 
-Options (each can also be given as an environment variable). The three paths are for the first scene; scenes
-added later keep their files in <data>/scenes/<id>/.
-  --config <file>   the first scene's controllers, and the port   LED_STUDIO_CONFIG    default: config.json beside this file
-  --data <folder>   library, previews, settings, the scene list   LED_STUDIO_DATA      default: the folder this file is in
-  --layout <file>   the first scene's 3D mapping                  LED_STUDIO_LAYOUT    default: layout.json beside this file
-  --secure-port <n> secure (https) port for the mobile view,      LED_STUDIO_SECURE_PORT  default: 8443, or the next one free
-                    for its camera; 0 for none
-  --hosts <names>   other names this server may be opened by,     LED_STUDIO_HOSTS     default: none (see HOME_ENDINGS)
-                    with commas between: your own domain, a VPN's name
-  --port <number>   port to listen on, for both pages             LED_STUDIO_PORT      default: as set on LED Studio's Advanced
-                                                                                       page, else the port in the config, else 8080
-  --clear-pin       forget the PINs (the mobile view's and Preset Protection's), then stop. A running server notices at once.
-  --reset-ports     forget the ports chosen on the Advanced page, then stop. Restart the server for it to take effect.
+The first scene uses the supplied configuration, data folder, and layout paths.
+Later scenes use <data>/scenes/<id>/.
+Each option below has a matching environment variable.
+- --config <file> or LED_STUDIO_CONFIG selects the controller file for the first scene.
+  The default is config.json next to this file.
+- --data <folder> or LED_STUDIO_DATA selects the data folder.
+  The folder contains the library, previews, settings, and scene list.
+  The default is the folder that contains this file.
+- --layout <file> or LED_STUDIO_LAYOUT selects the map file for the first scene.
+  The default is layout.json next to this file.
+- --secure-port <n> or LED_STUDIO_SECURE_PORT selects the HTTPS port for camera access.
+  The default is 8443 or the next available port. Use 0 to disable HTTPS.
+- --hosts <names> or LED_STUDIO_HOSTS adds names such as a domain or VPN name.
+  Use a comma between names. The default adds no names. See HOME_ENDINGS.
+- --port <number> or LED_STUDIO_PORT selects the HTTP port for both pages.
+  The fallback order is the Advanced page setting, the configuration file, and 8080.
+- --clear-pin clears the Remote and Preset Protection PINs. The command then exits.
+  A running server detects the change immediately.
+- --reset-ports clears the ports from the Advanced page. The command then exits.
+  Start the server again to use the default ports.
 
-Only as an environment variable: LED_STUDIO_FIND_IN, a home network such as 192.168.1.0/24. The Setup Wizard's search
-then also asks each address in it, for a container whose own network keeps the usual broadcast in.
+LED_STUDIO_FIND_IN is an environment variable for direct IPv4 discovery.
+Set it to a private network such as 192.168.1.0/24.
+Use commas between up to four private IPv4 networks, with prefixes from /20 through /32.
+The Setup Wizard sends a discovery request directly to each host address.
 """
 import hashlib
 import hmac
@@ -53,7 +61,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def option(name, default):
-    """A setting from the command line (--name value), else the environment (LED_STUDIO_NAME), else the default."""
+    """Read the command-line setting first, then the environment variable, then the default.
+    Use --name value on the command line and LED_STUDIO_NAME in the environment.
+    """
     args = sys.argv[1:]
     if "--" + name in args[:-1]:
         return args[args.index("--" + name) + 1]
@@ -63,38 +73,38 @@ def option(name, default):
 MAIN_CONFIG = option("config", os.path.join(HERE, "config.json"))
 MAIN_LAYOUT = option("layout", os.path.join(HERE, "layout.json"))
 MAIN_DATA = option("data", HERE)
-REGISTRY = os.path.join(MAIN_DATA, "scenes.json")             # the scenes: their ids and names, in order
+REGISTRY = os.path.join(MAIN_DATA, "scenes.json")             # Scene IDs and names in order.
 NO_WINDOW = sys.stdout is None or sys.stderr is None
 if NO_WINDOW:
-    # Started without a window (pythonw.exe on Windows, or by the Windows service): there is nothing to print to,
-    # and writing to nothing would stop every request. What would have been printed goes to the log instead.
+    # pythonw.exe and the Windows service can start without a console.
+    # Use the log for messages when standard streams are absent.
     _nowhere = open(os.devnull, "w")
     sys.stdout = sys.stdout or _nowhere
     sys.stderr = sys.stderr or _nowhere
-SETTINGS = os.path.join(MAIN_DATA, "server-settings.json")    # the PIN and the devices that have entered it
-HUE_KEYS = os.path.join(MAIN_DATA, "hue-bridges.json")        # the keys Hue bridges have given this server
-BUILDER = os.path.join(MAIN_DATA, "scene-builder.json")       # where each scene stands in the Scene Builder
-CATEGORIES = os.path.join(MAIN_DATA, "categories.json")       # the categories effects are sorted into
-CATEGORY_DEFAULTS = os.path.join(HERE, "studio", "categories-default.json")   # what a new install starts with
+SETTINGS = os.path.join(MAIN_DATA, "server-settings.json")    # Remote PIN and accepted device sessions.
+HUE_KEYS = os.path.join(MAIN_DATA, "hue-bridges.json")        # Hue Bridge pairing keys.
+BUILDER = os.path.join(MAIN_DATA, "scene-builder.json")       # Scene Builder positions.
+CATEGORIES = os.path.join(MAIN_DATA, "categories.json")       # Effect category assignments.
+CATEGORY_DEFAULTS = os.path.join(HERE, "studio", "categories-default.json")   # Default categories for a new installation.
 LOCK = threading.RLock()
 SETUP_LOCK = threading.RLock()     # choose the owning scene and save as one operation, including address changes
 EFFECTS_LOCK = threading.RLock()   # all scenes use the same script folder and deletion list
-SCENES = []                 # [{"id", "name", "engine"}]: "engine" is that scene's own copy of engine.py
+SCENES = []                 # Scene records with id, name, and an engine.py instance.
 SCENE_ID = re.compile(r"^[a-z0-9]{1,16}$")
-SYNC = {}                   # scene id -> its sync group (1, 2, 3...). Scenes with the same number play in step.
+SYNC = {}                   # Scene ID to sync group number. Members use synchronized playback.
 SYNCED_ACTIONS = ("/api/play", "/api/power", "/api/brightness", "/api/speed", "/api/playlist", "/api/transition", "/api/sleep")
-SYNC_ORDER = threading.Lock()      # order requests before their background work, never across I/O
+SYNC_ORDER = threading.Lock()      # Set the order before background work. Release the lock before I/O.
 
 
 class RecoveryError(OSError):
-    """Do not create an empty replacement for an installation we could not read."""
+    """The server could not read existing data. Keep the data for recovery."""
 
     def __init__(self, path):
         super().__init__("Could not read %s. Check permissions or restore it from a backup." % os.path.basename(path))
 
 
 def installed_data(path):
-    """Only a missing file permits first-run defaults or migration from a previous format."""
+    """Use first-run defaults or migrate an earlier file format only if the file is missing."""
     try:
         with open(path, encoding="utf-8-sig") as f:
             data = json.load(f)
@@ -109,21 +119,22 @@ def installed_data(path):
 
 def read_json(path):
     try:
-        with open(path, encoding="utf-8-sig") as f:     # -sig: a file saved by a Windows editor may start with a mark
+        with open(path, encoding="utf-8-sig") as f:     # Read a byte-order mark if a Windows editor added one.
             return json.load(f)
     except (OSError, ValueError):
         return None
 
 
 def read_dict(path):
-    """A settings file's contents, or {} if it is missing, damaged or not the kind of thing it should be."""
+    """Read a settings file. Return {} if the file is missing, damaged, or invalid."""
     value = read_json(path)
     return value if isinstance(value, dict) else {}
 
 
 def write_json(path, value):
-    """Writes a fresh file and swaps it in, so it is never seen half-written. On Windows the swap fails while
-    another request has the old file open to read, so it is tried a few times."""
+    """Write a new file, then replace the old file in one operation.
+    On Windows, try again if another request still has the old file open.
+    """
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(value, f, indent=2)
     for attempt in range(6):
@@ -136,11 +147,13 @@ def write_json(path, value):
             time.sleep(0.03)
 
 
-# ---------- scenes ----------
+# Scene registry
 
 def scene_files(sid):
-    """Where a scene keeps its controllers file, its 3D mapping and its data. The first scene ("main") uses the
-    server's own folder, as it did before there were scenes; the others each get a folder of their own."""
+    """Return the controller, map, and data paths for a scene.
+    The first scene ("main") uses the server folder for compatibility.
+    Other scenes use individual folders.
+    """
     if sid == "main":
         return MAIN_CONFIG, MAIN_LAYOUT, MAIN_DATA
     home = os.path.join(MAIN_DATA, "scenes", sid)
@@ -149,8 +162,9 @@ def scene_files(sid):
 
 
 def hue_keys(ip):
-    """The keys the Hue bridge at this address gave when it let this server in, or None. They are kept for the
-    whole server, apart from the scenes, and are never sent to a page, written to the log or put in a backup."""
+    """Return the keys for a Hue Bridge, or None if the server has no keys for it.
+    The server shares keys across scenes. It omits them from pages, logs, and backups.
+    """
     kept = read_dict(HUE_KEYS).get(ip)
     return kept if isinstance(kept, dict) and kept.get("key") and kept.get("client_key") else None
 
@@ -163,7 +177,7 @@ def hue_keep(ip, keys):
 
 
 def used_by(ip, apart_from):
-    """The name of another scene that already uses the lights at this address, or None."""
+    """Return the name of another scene that uses this address, or None."""
     for scene in SCENES:
         if scene["id"] != apart_from and any(c.ip == ip for c in scene["engine"].CONTROLLERS):
             return scene["name"]
@@ -171,7 +185,7 @@ def used_by(ip, apart_from):
 
 
 def load_engine(scene, start=True):
-    """Gives a scene its own copy of engine.py and starts it."""
+    """Load and start a separate copy of engine.py for the scene."""
     config, layout, data = scene_files(scene["id"])
     spec = importlib.util.spec_from_file_location("engine_" + scene["id"], os.path.join(HERE, "engine.py"))
     engine = importlib.util.module_from_spec(spec)
@@ -217,7 +231,7 @@ def save_scenes(scenes=None, sync=None):
 def load_scenes():
     registry = installed_data(REGISTRY)
     if registry is None:
-        # Before there were scenes there was one set of lights, in the server's own folder: that is the first scene.
+        # Use the original single-scene files for the first scene.
         old = read_dict(os.path.join(MAIN_DATA, "remote-state.json"))
         title = old.get("title") if isinstance(old.get("title"), str) and old["title"].strip() else None
         wanted = [{"id": "main", "name": (title or "My lights").strip()[:40]}]
@@ -233,7 +247,7 @@ def load_scenes():
             raise RecoveryError(REGISTRY)
         wanted = [{"id": s["id"], "name": str(s.get("name") or "My lights")[:40]} for s in listed]
         saved = registry.get("sync", {})
-        if isinstance(saved, list):                     # how it was kept when there was only one group
+        if isinstance(saved, list):                     # Earlier format for one sync group.
             saved = {i: 1 for i in saved if isinstance(i, str)}
         if not isinstance(saved, dict) or any(type(g) is not int or not 1 <= g <= 9 for g in saved.values()):
             raise RecoveryError(REGISTRY)
@@ -255,13 +269,13 @@ def load_scenes():
     try:
         playlists()
     except RecoveryError as err:
-        log(str(err))               # leave the cache empty so the next read can retry
-    for scene in added:                # even a fast resume must see the entire group and its clock
+        log(str(err))               # Keep the cache empty to permit a later read.
+    for scene in added:                # Load the whole group and its clock before playback resumes.
         scene["engine"].start()
 
 
 def save_setup(current, body):
-    """Only a complete refresh or adding new devices may change an existing scene."""
+    """Change an existing scene only for a complete device update or to add devices."""
     with SETUP_LOCK:
         if not current or scene_named(current["id"]) is not current:
             raise ValueError("The scene changed. Choose the lights again.")
@@ -330,9 +344,9 @@ def scene_list(current):
         out.append({"id": s["id"], "name": s["name"], "leds": sum(c.leds for c in controllers),
                     "controllers": [c.name for c in controllers], "setup": bool(controllers), "synced": in_sync(s),
                     "group": group_of(s), "with": [o["name"] for o in partners(s)],
-                    "away": sum(1 for c in controllers if c.down),          # how many of its devices are not answering
-                    "playing": s["engine"].now_playing(),                   # what its feed is showing, for the Sync and Playlists pages
-                    "maps": s["engine"].map_choices(),                      # the maps it can use, for the Devices page
+                    "away": sum(1 for c in controllers if c.down),          # Number of offline devices.
+                    "playing": s["engine"].now_playing(),                   # Stream state for the Sync and Playlists pages.
+                    "maps": s["engine"].map_choices(),                      # Available maps for the Devices page.
                     "frameRates": s["engine"].frame_rates(),
                     "devices": [{"name": c.name, "ip": c.ip, "target": s["engine"].member_key(c), "leds": c.leds,
                                  "kind": "RGBW" if c.bytes_per_led == 4 else "RGB", "type": c.kind, "model": getattr(c, "sku", "") or "", "spacing": s["engine"].spacing_of(c), "per": s["engine"].leds_per_section(c), "shaped": s["engine"].has_shape(c), "online": not c.down}
@@ -340,8 +354,8 @@ def scene_list(current):
     return {"scenes": out, "current": current, "version": VERSION_SHOWN}
 
 
-# ---------- the Scene Builder: where each scene's lights stand in the room ----------
-# Only a picture for LED Studio: nothing here is sent to the lights or changes how an effect plays.
+# Scene Builder
+# These positions apply to the Studio view. They do not change playback or the devices.
 
 PLACE_LIMITS = {"x": (-50, 50), "y": (-50, 50), "z": (-50, 50), "rx": (-360, 360), "ry": (-360, 360), "rz": (-360, 360),
                 "size": (0.05, 20), "tall": (0.02, 6)}
@@ -349,7 +363,7 @@ GRID_STEPS = (0.1, 0.25, 0.5, 1)
 
 
 def tidy_place(value):
-    """One scene's place (position, rotation in degrees, size), or None if it is not a full, sensible one."""
+    """Return a valid scene position, rotation in degrees, and size, or None."""
     if not isinstance(value, dict):
         return None
     out = {}
@@ -361,12 +375,13 @@ def tidy_place(value):
     return out
 
 
-BEND_POINTS, BEND_REACH = 16, 500       # the same as MOST_POINTS and REACH in studio/js/builder.js
+BEND_POINTS, BEND_REACH = 16, 500       # Use the MOST_POINTS and REACH limits from studio/js/builder.js.
 
 
 def tidy_bend(value):
-    """The path a string of lights has been bent along in the Scene Builder: 2 to 16 points [across, up, deep] in
-    the string's own space (metres from its middle), or None if it is not a sensible one."""
+    """Return the path of a string in the Scene Builder, or None if the path is invalid.
+    Use 2 to 16 points with x, height, and depth in meters from the center of the string.
+    """
     if not isinstance(value, list) or not 2 <= len(value) <= BEND_POINTS:
         return None
     path = []
@@ -380,7 +395,7 @@ def tidy_bend(value):
 
 
 def builder_bends(source):
-    """The bends kept in a dict (the arrangement, or one saved scene), for scenes that still exist."""
+    """Return string paths for existing scenes in the current or saved arrangement."""
     bends = source.get("bends") if isinstance(source.get("bends"), dict) else {}
     out = {}
     for s in SCENES:
@@ -391,7 +406,7 @@ def builder_bends(source):
 
 
 def builder_data():
-    """A new installation has no file. A failed read must not re-add removed devices."""
+    """Load the Scene Builder file if it exists. Do not add removed devices after a read error."""
     try:
         with open(BUILDER, encoding="utf-8-sig") as f:
             saved = json.load(f)
@@ -420,8 +435,8 @@ def builder(saved=None):
         place = tidy_place(places.get(s["id"]))
         if place:
             objects[s["id"]] = place
-    # "out": scenes taken out of the built scene. They keep their place, but are not part of the picture or of an
-    # effect made for the whole scene, until they are added back.
+    # "out" lists excluded scenes. Keep their positions for later use.
+    # Exclude them from the view and full-scene effects until the user adds them again.
     left = saved.get("out") if isinstance(saved.get("out"), list) else []
     kept = builder_kept(saved)
     grid, current = saved.get("grid"), saved.get("current")
@@ -435,8 +450,9 @@ def builder(saved=None):
 
 
 def builder_unsaved(scene, objects, out, bends):
-    """Does the arrangement in use hold anything that loading a kept scene would lose? Compared with the kept scene
-    it was loaded from or kept as (`scene`); with none, anything arranged at all counts."""
+    """Check whether the current arrangement has changes that a load would discard.
+    Compare it with the arrangement in scene. Without a saved arrangement, any placement counts as a change.
+    """
     if scene is None:
         return bool(objects or out or bends)
     places = scene.get("objects") if isinstance(scene.get("objects"), dict) else {}
@@ -447,9 +463,8 @@ def builder_unsaved(scene, objects, out, bends):
     return sorted(s for s in was_out if isinstance(s, str) and scene_named(s)) != sorted(out) or builder_bends(scene) != bends
 
 
-# Saved scenes: the arrangement in the Scene Builder kept under a name, to bring back later (the lounge at
-# Christmas, the garden in summer). Each is a copy of the places and of which sets are out; loading one makes
-# it the arrangement in use. They live in the same file as the arrangement itself.
+# The same file stores the current arrangement and named arrangements.
+# Each named arrangement records the positions and excluded scenes. A load makes that arrangement active.
 MOST_KEPT = 40
 
 
@@ -464,8 +479,9 @@ def builder_name(value):
 
 
 def builder_action(body):
-    """Keep the arrangement under a name, load a kept one, or forget one. None if the request is none of these;
-    otherwise what is wrong with it, or "" when it was done."""
+    """Save, load, or delete a named arrangement.
+    Return None for an unrelated request. Return an error or an empty string for a supported request.
+    """
     asked = [k for k in ("keep", "load", "forget") if k in body]
     if not asked:
         return None
@@ -485,7 +501,7 @@ def builder_action(body):
         elif asked[0] == "forget":
             del kept[name]
         else:
-            # Sets of lights added since it was kept stay where they are; ones since removed are simply not there.
+            # Keep positions of lights added after the save. Omit removed lights.
             places = kept[name].get("objects") if isinstance(kept[name].get("objects"), dict) else {}
             objects = dict(now["objects"])
             for sid, value in places.items():
@@ -508,8 +524,9 @@ def room_fps(saved=None):
 
 
 def scene_mark():
-    """A fingerprint of the whole scene: every scene's 3D map, and where the Scene Builder has each. A design drawn
-    for the whole scene remembers it, so that LED Studio can tell when the design has to be drawn again."""
+    """Return a fingerprint of the scene maps and their Scene Builder positions.
+    A full-scene design stores the fingerprint so Studio can detect when it needs a new render.
+    """
     mark = hashlib.sha1()
     for s in SCENES:
         mark.update(s["id"].encode("utf-8"))
@@ -534,7 +551,7 @@ def scene_mark():
 
 
 def room_snapshot(current):
-    """The drawing and its revision must describe the same room, even during a remap."""
+    """Use one snapshot for the drawing and its revision, including during a map change."""
     before = scene_mark()
     data = builder_data()
     if not before or data is None:
@@ -555,8 +572,10 @@ def room_snapshot(current):
 
 
 def save_builder(body):
-    """Keeps what the Scene Builder sent: the places of the scenes it names (the others stay as they were, so two
-    open pages do not undo each other's work). Says what is wrong with it, or nothing if it was kept."""
+    """Save the positions from the Scene Builder for the specified scenes only.
+    This prevents concurrent browser pages from overwriting each other's changes.
+    Return an error or None if the save completes.
+    """
     if builder_data() is None:
         return "The saved scene could not be read. Check the file before saving."
     done = builder_action(body)
@@ -578,7 +597,7 @@ def save_builder(body):
         objects, out, bends = built["objects"], set(built["out"]), built["bends"]
         for sid, path in bending.items():
             if path is None:
-                bends.pop(sid, None)                # straightened again
+                bends.pop(sid, None)                # Restore the straight path.
             else:
                 bends[sid] = tidy_bend(path)
         for sid, value in places.items():
@@ -594,17 +613,17 @@ def save_builder(body):
     return None
 
 
-# ---------- sync: several scenes playing the same thing in step ----------
-# Each scene still plays its own copy of a design (made for its own lights), but what is chosen on one is chosen
-# on all, and each works out its place in the design from the clock, so they move together.
+# Scene synchronization
+# Each scene uses the recording for its own lights.
+# Apply playback selections to every member. Use the shared clock to select frames.
 
 def group_of(scene):
-    """The sync group this scene has been given: 1, 2, 3... or 0 for none."""
+    """Return the sync group number for the scene, or 0 if it has no group."""
     return SYNC.get(scene["id"], 0)
 
 
 def partners(scene):
-    """The other scenes in the same sync group that have lights."""
+    """Return the other scenes with lights in the same sync group."""
     group = group_of(scene)
     return [s for s in SCENES if group and s is not scene and group_of(s) == group and s["engine"].CONTROLLERS]
 
@@ -614,7 +633,9 @@ def in_sync(scene):
 
 
 def sync_matches(target, expected):
-    """Check both ends of a phone save under SETUP_LOCK, including leave-and-rejoin."""
+    """Hold SETUP_LOCK while you check the source and destination of a Remote save.
+    Check if a scene left the group and then joined it again.
+    """
     if not isinstance(expected, dict):
         return False
     source = scene_named(expected.get("from"))
@@ -642,8 +663,10 @@ def save_group_speed(scene, other):
 
 
 def reserve_action(scene, path, source=None, observe=False, stop=False):
-    """Called under SYNC_ORDER. Recheck under the scene's ACTION after potentially slow lookups.
-    Playback commands supersede one another. A brightness change must not cancel a pending play."""
+    """Call this function with SYNC_ORDER held. Check again under the scene's ACTION lock after a slow lookup.
+    A playback command replaces an earlier playback command.
+    A brightness change keeps a pending playback command active.
+    """
     key = "playback" if path in ("/api/play", "/api/power", "/api/playlist") else path
     commands = scene.setdefault("commands", {})
     if not observe:
@@ -684,7 +707,7 @@ def timer_mirror(scene):
 
 
 def mirror(scene, path, body, waiting=None):
-    """Repeats on the other scenes of this one's sync group what was just asked of this one."""
+    """Repeat the last action on the other scenes in the same sync group."""
     if path not in SYNCED_ACTIONS or not scene["engine"].CONTROLLERS:
         return
     if path == "/api/speed":
@@ -724,7 +747,9 @@ def mirror(scene, path, body, waiting=None):
 
 
 def sleep_timer(scene, *, minutes=None, current=None, expired=None):
-    """A mirrored sleep has one deadline. Only the first clock to claim it sends Off."""
+    """Use one deadline for a synchronized sleep timer.
+    Only the first timer to claim the deadline sends Off.
+    """
     with SETUP_LOCK, LOCK, ExitStack() as locks:
         if (scene_named(scene["id"]) is not scene or not scene["engine"].SCENE["alive"]
                 or (current and not current())):
@@ -752,7 +777,7 @@ def sleep_timer(scene, *, minutes=None, current=None, expired=None):
                 # fraction later. Only coalesce old timers in the same clock tick.
                 due = old.get("sleep_at", 0)
                 if engine is engines[0] and (due, old.get("sleep_id")) != expired:
-                    return                      # cancelled or replaced since the poll
+                    return                      # The timer changed after the poll.
                 if (old.get("sleep_id") != ident or not isinstance(due, (float, int))
                         or (due != when and (ident or abs(due - when) > 5))):
                     continue
@@ -778,8 +803,9 @@ def sleep_timer(scene, *, minutes=None, current=None, expired=None):
 
 
 def set_sync(scene_id, group):
-    """Puts a scene in a sync group (1 to 9), or in none (0). Scenes with the same number play in step; a scene
-    that joins a group falls in with what the group is already playing."""
+    """Set the scene's sync group from 1 to 9, or use 0 for no group.
+    A scene that joins a group uses the current group playback.
+    """
     with SETUP_LOCK, LOCK:
         scene = scene_named(scene_id)
         if not scene or not isinstance(group, int) or isinstance(group, bool) or not 0 <= group <= 9:
@@ -795,7 +821,7 @@ def set_sync(scene_id, group):
                 SYNC[scene_id] = group
             else:
                 SYNC.pop(scene_id, None)
-            scene["commands"] = {}   # leaving and then rejoining also cancels earlier requests
+            scene["commands"] = {}   # A member that leaves and joins again cancels old requests.
             scene["syncMark"] = secrets.token_hex(8)
             others = partners(scene)
             if others:
@@ -838,8 +864,9 @@ def set_sync(scene_id, group):
 
 
 def change_scenes(body):
-    """Renames or removes a scene. A removed scene's files stay on disk; it just stops being used. When the last
-    scene is removed an empty one takes its place, with no lights: that is how to start over."""
+    """Rename or remove a scene. Keep the files of a removed scene on disk.
+    If the last scene is removed, create an empty scene with no lights.
+    """
     with SETUP_LOCK, LOCK:
         if isinstance(body.get("rename"), str):
             scene, name = scene_named(body["rename"]), str(body.get("name") or "").strip()[:40]
@@ -871,33 +898,33 @@ def change_scenes(body):
     return None
 
 
-# ---------- the log: what happened, for when something goes wrong ----------
-# Kept in <data>/logs/led-studio.log: how the server started, every change asked of it, every answer that was a
-# refusal or a failure (with the words the person was shown), each time a device stops or starts answering,
-# errors the pages themselves ran into, and anything that would have been printed, tracebacks included. It stays
-# small (three files of a megabyte). LED Studio's Advanced page hands it over as one "problem report" file, so
-# someone who is stuck can send it to whoever is helping them.
-# It never holds a PIN: a request is noted by its address, never by what was sent with it.
+# Server log
+# The server writes startup, changes, refusals, failures, device connection changes, and browser errors.
+# It also records console output and tracebacks.
+# The log uses up to three files of one megabyte each in <data>/logs/.
+# Download the problem report from Advanced. Request records omit body data and PINs.
 
-VERSION = "1.392"                # of LED Studio as a whole. windows/setup/Setup.cs carries the same number.
-BETA = "BETA8"            # empty for a finished version
+VERSION = "1.392"                # Application version. Use the same value in windows/setup/Setup.cs.
+BETA = "BETA8"            # Empty for a final release.
 VERSION_SHOWN = VERSION + (" " + BETA if BETA else "")
 LOG_DIR = os.path.join(os.path.abspath(MAIN_DATA), "logs")
 LOG_FILE = os.path.join(LOG_DIR, "led-studio.log")
 LOG_LIMIT = 1024 * 1024
 LOG_LOCK = threading.Lock()
 LOG = {"file": None, "size": 0, "detail": False, "started": time.time()}
-PAGE_NOTES = {}                 # address -> (when its minute began, how many errors its pages have reported in it)
+PAGE_NOTES = {}                 # Per-address window start and count of page errors.
 
 
 def one_line(text, limit=600):
-    """Text that came from outside, made safe to put on one line of the log."""
+    """Make external text safe to write on one log line."""
     return re.sub(r"[\x00-\x1f\x7f]+", " ", str(text))[:limit].strip()
 
 
 def log(text, detail=False, where=None):
-    """Adds to the log: the time, where in the program the line was written from (file.function:line, and the
-    thread if it is not the main one), then the words. detail=True is kept only while "Detailed logging" is on."""
+    """Write the time, source location, and text to the log.
+    The source location uses file.function:line. Include the thread name for a background thread.
+    Write detail=True entries only while Detailed logging is on.
+    """
     if LOG["file"] is None or (detail and not LOG["detail"]):
         return
     now = time.time()
@@ -909,7 +936,7 @@ def log(text, detail=False, where=None):
         try:
             LOG["file"].write(entry)
             LOG["size"] += len(entry.encode("utf-8", "replace"))
-            if LOG["size"] > LOG_LIMIT * (4 if LOG["detail"] else 1):      # full: it becomes .1, the old .1 becomes .2, the old .2 goes
+            if LOG["size"] > LOG_LIMIT * (4 if LOG["detail"] else 1):      # On rotation, move the current file to .1 and .1 to .2. Remove the previous .2.
                 LOG["file"].close()
                 for older, newer in ((".1.log", ".2.log"), (".log", ".1.log")):
                     if os.path.exists(LOG_FILE[:-4] + older):
@@ -920,8 +947,9 @@ def log(text, detail=False, where=None):
 
 
 class Printed:
-    """Stands in for the console: what is printed still goes there, and into the log as well. This is how an
-    error nothing else caught ends up in the log, since Python prints those."""
+    """Copy console output to the log and the original console.
+    Python writes errors that have no exception handler to the console.
+    """
 
     def __init__(self, stream):
         self.stream, self.rest, self.lock = stream, "", threading.Lock()
@@ -949,28 +977,28 @@ class Printed:
 
 
 def open_log():
-    """Starts the log, and from then on sends everything printed into it too."""
+    """Start the log and copy subsequent console output to it."""
     try:
         os.makedirs(LOG_DIR, exist_ok=True)
         LOG["file"] = open(LOG_FILE, "a", buffering=1, encoding="utf-8", errors="replace")
         LOG["size"] = os.path.getsize(LOG_FILE)
     except OSError:
-        LOG["file"] = None                              # nowhere to write: carry on without one
+        LOG["file"] = None                              # Continue without a log file if the server cannot open it.
         return
-    set_detail(True)            # the full account is always written: a report then has what is needed without the problem having to happen twice
+    set_detail(True)            # Keep full error details for later problem reports.
     sys.stdout, sys.stderr = Printed(sys.stdout), Printed(sys.stderr)
     log("---------- LED Studio %s starting ----------" % VERSION_SHOWN)
     log("System: %s; Python %s (%s); %s" % (platform.platform(), sys.version.split()[0], sys.executable, "started without a window" if NO_WINDOW else "started with somewhere to print"))
     log("Program folder: %s; data folder: %s; detailed logging %s" % (HERE, os.path.abspath(MAIN_DATA), "on" if LOG["detail"] else "off"))
     log("Started as: %s; time zone %s; process %d" % (" ".join(logbook.safe_path(a, 120) for a in sys.argv[1:]) or "(no options)", "/".join(time.tzname), os.getpid()))
-    # An error in a thread of its own that nothing caught: into the log in full, with the thread it was in.
+    # Write the full traceback and thread name for an unhandled thread error.
     def uncaught(kind, value, trace, thread=None):
         log("An error nothing dealt with%s:\n%s" % (" in thread %s" % thread.name if thread is not None else "", "".join(traceback.format_exception(kind, value, trace)).rstrip()),
             where="uncaught")
     sys.excepthook = uncaught
     if hasattr(threading, "excepthook"):
         threading.excepthook = lambda a: uncaught(a.exc_type, a.exc_value, a.exc_traceback, a.thread)
-    # What goes to and from a Hue bridge or a Govee light is written down by those modules through these, in detail.
+    # Hue and Govee use these functions to log controller messages in Detailed logging mode.
     for name in ("hue", "govee"):
         try:
             __import__(name).TRACE = (lambda label: lambda text: log(text, True, label))(name)
@@ -979,12 +1007,12 @@ def open_log():
 
 
 def set_detail(on):
-    """Switches "Detailed logging": the function-by-function account, and every message to and from the lights."""
+    """Set Detailed logging for function calls and controller messages."""
     LOG["detail"] = logbook.STATE["detail"] = bool(on)
 
 
 def note_page(handler, body, studio):
-    """A page telling the server about an error it ran into. At most 20 a minute from one address."""
+    """Log a browser report of a page error. Limit each address to 20 reports per minute."""
     ip, now = handler.client_address[0], time.time()
     with LOG_LOCK:
         if len(PAGE_NOTES) > 500:
@@ -1000,13 +1028,15 @@ def note_page(handler, body, studio):
             (" | on its %s page" % one_line(body["page"], 40)) if body.get("page") else "", one_line(handler.headers.get("User-Agent") or "?", 160))
         if body.get("stack"):
             text += "\n" + "\n".join(one_line(line, 300) for line in str(body["stack"]).split("\n")[:12])
-        if body.get("trail"):                           # what was pressed and asked for just before, oldest first
+        if body.get("trail"):                           # Recent requests and controls, oldest first.
             text += "\nbefore that: " + one_line(body["trail"], 1500)
         log(text, where="page")
 
 
 def tail(path, most):
-    """The end of a text file: at most this many bytes of it, starting at a whole line."""
+    """Read a maximum number of bytes from the end of a text file.
+    Start at the first complete line in that range.
+    """
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -1019,8 +1049,9 @@ def tail(path, most):
 
 
 def report():
-    """Everything someone helping would ask for, as one text file: this installation, its scenes and devices, and
-    the log. No PINs are in it (only whether one is set)."""
+    """Create a diagnostic report with installation data, scenes, devices, and logs.
+    Report whether each PIN is set. Omit the PIN values.
+    """
     up = int(time.time() - LOG["started"])
     pin = pin_record()
     try:
@@ -1063,7 +1094,7 @@ def report():
               "ends (<-), and every message to and from the lights."]
     room = 1500000
     kept = []
-    for name in (".log", ".1.log", ".2.log"):           # newest file first, until there is enough
+    for name in (".log", ".1.log", ".2.log"):           # Read the newest log first until the size limit.
         part = tail(LOG_FILE[:-4] + name, room)
         if part:
             # Older versions included the current PIN on mobile settings changes.
@@ -1076,7 +1107,7 @@ def report():
 
 
 def report_settings():
-    """What is kept for the whole server, with anything secret left out."""
+    """Return the server settings without secret values."""
     stored = settings()
     out = ["%s: %s" % (k, "(set)" if k in ("pin", "protect") and stored[k] else "%d devices remembered" % len(stored[k]) if k == "sessions" and isinstance(stored[k], dict)
                        else logbook.safe(stored[k], 200)) for k in sorted(stored)]
@@ -1112,7 +1143,7 @@ def report_machine():
         out.append("Secure connections: this Python has none (Hue bridges cannot be used)")
     try:
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        probe.connect(("10.255.255.255", 1))            # nothing is sent: this only asks which address would be used
+        probe.connect(("10.255.255.255", 1))            # Get the local address without sending a packet.
         out.append("This computer's address on the home network: %s" % probe.getsockname()[0])
         probe.close()
     except OSError as e:
@@ -1136,7 +1167,7 @@ def report_machine():
 
 
 def report_files(most=260):
-    """What is in the data folder, with sizes and when each was last changed (never what is inside)."""
+    """List files in the data folder with their sizes and modification times. Omit file contents."""
     root, out = os.path.abspath(MAIN_DATA), []
     for folder, folders, files in os.walk(root):
         depth = os.path.relpath(folder, root).count(os.sep) + (0 if folder == root else 1)
@@ -1155,7 +1186,7 @@ def report_files(most=260):
             if len(out) >= most:
                 return out + ["... and more"]
             if name.endswith((".py", ".pyc", ".html", ".exe")) and folder == root:
-                continue                                # the program itself, when it lives in the same folder
+                continue                                # The program folder if the data uses the same folder.
             try:
                 info = os.stat(os.path.join(folder, name))
                 out.append("%s: %d bytes, changed %s" % (os.path.relpath(os.path.join(folder, name), root), info.st_size, time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime))))
@@ -1164,14 +1195,16 @@ def report_files(most=260):
     return out or ["(nothing yet)"]
 
 
-# ---------- categories: sorting effects into groups such as "Christmas" or "Halloween" ----------
-# One list for the whole server: the same effects are in every scene.
+# Effect categories
+# All scenes use the same categories.
 
-RETIRED_CATEGORIES = ("Any time",)      # came with earlier versions; "All" and the rest cover it
+RETIRED_CATEGORIES = ("Any time",)      # Earlier category. All and other categories include its effects.
 
 
 def tidy_categories(value):
-    """Makes what was read or sent into {"categories": [names], "effects": {effect name: [names]}}, or None."""
+    """Validate the categories and effect assignments.
+    Return {"categories": [names], "effects": {effect name: [names]}}, or None.
+    """
     try:
         names = []
         for n in value["categories"]:
@@ -1189,10 +1222,9 @@ def tidy_categories(value):
 
 
 def categories():
-    """The categories as they are saved, or the suggested ones on a new install. Presets that came with a later
-    version are put into their suggested category the first time they are seen, and only that once, so one that
-    has since been taken out of a category stays out. A category that came with a later version is added the same
-    way: once, so one that has since been deleted stays deleted."""
+    """Load the saved categories. Use suggested categories for a new installation.
+    Offer presets from later releases one time. Keep a preset deleted if the user removes it later.
+    """
     raw, suggested = read_json(CATEGORIES), read_json(CATEGORY_DEFAULTS)
     saved = tidy_categories(raw)
     if saved is None:
@@ -1202,8 +1234,8 @@ def categories():
     fresh = [name for name in later if name not in seen]
     later_cats, seen_cats = offered(suggested, "later_categories"), offered(raw, "seeded_categories")
     fresh_cats = [c for c in later_cats if c not in seen_cats]
-    # A category LED Studio used to start with and no longer has is taken away once (its effects stay, under All).
-    # Once only: someone who makes a category of that name afterwards keeps it.
+    # Remove a discontinued default category one time. Keep its effects under All.
+    # Keep a category that the user makes with the same name after migration.
     gone = offered(raw, "retired")
     leaving = [c for c in RETIRED_CATEGORIES if c not in gone and c in saved["categories"]]
     if leaving:
@@ -1225,8 +1257,8 @@ def categories():
 
 
 def offered(value, key="later"):
-    """The names in a categories file's list of presets from later versions ("later" in the suggested file) or of
-    those already put into the saved file ("seeded")."""
+    """Return preset names from the "later" list of the defaults or the "seeded" list of the saved file.
+    """
     names = value.get(key) if isinstance(value, dict) else None
     return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
 
@@ -1253,7 +1285,7 @@ def category_page(value):
 
 
 def save_categories(wanted, rename=None, revision=None):
-    """Saves what the page sent, keeping the note of which later presets have already been offered."""
+    """Save the categories from the page. Keep the record of presets from later releases."""
     with LOCK:
         current = categories()
         if revision is not None and revision != category_page(current)["revision"]:
@@ -1282,14 +1314,14 @@ def save_categories(wanted, rename=None, revision=None):
         replay(lambda playing: playing in following)
 
 
-# ---------- playlists: named lists of effects that play in turn ----------
-# One set for the whole server, as the categories are: any of them can be started on any scene or sync group. A
-# playlist keeps names and their design IDs in order, or follows a category and holds whatever is in that
-# category at the time. A scene is told which playlist to play by its id, and asks here what is in it.
+# Named playlists
+# All scenes and sync groups can use the same playlists.
+# A playlist stores effect names and IDs in order, or uses the current effects in a category.
+# A scene uses the playlist ID to read the current entries.
 
 PLAYLISTS = os.path.join(MAIN_DATA, "playlists.json")
 LIST_ID = re.compile(r"^[a-z0-9]{6,16}$")
-KEPT = {"lists": None, "ready": False}      # the playlists, once read; ready: every scene has been loaded
+KEPT = {"lists": None, "ready": False}      # Playlist cache. ready means that all scenes are loaded.
 
 
 def design_id(name):
@@ -1297,7 +1329,7 @@ def design_id(name):
 
 
 def tidy_playlist(value, legacy=None):
-    """One playlist as it is kept, or None if what was read or sent is not one."""
+    """Return a valid playlist record, or None if the data is invalid."""
     try:
         name, which, seconds, category = str(value["name"]).strip()[:40], str(value["id"]), value.get("seconds", 300), value.get("category")
         effects, ids = value.get("effects", []), value.get("ids", [])
@@ -1324,8 +1356,10 @@ def tidy_playlist(value, legacy=None):
 
 
 def first_playlists():
-    """The playlists of an installation that had one unnamed playlist for each scene: each becomes a named one (the
-    same list on two scenes becomes one playlist), and the scene and its timers go on using it under its new id."""
+    """Migrate unnamed scene playlists to named playlists.
+    Use one named playlist for scenes with the same list.
+    Update the scenes and timers to use the new ID.
+    """
     made = []
     for scene in SCENES:
         engine = scene["engine"]
@@ -1353,7 +1387,7 @@ def playlists():
     with LOCK:
         if KEPT["lists"] is None:
             if not KEPT["ready"]:
-                return []                               # asked while the scenes are still being loaded
+                return []                               # A request can arrive before scene loading completes.
             raw = installed_data(PLAYLISTS)
             if raw is not None:
                 rows = raw.get("playlists")
@@ -1382,7 +1416,7 @@ def playlists():
 
 
 def playlist_effects(p):
-    """The names of the effects a playlist plays, in order."""
+    """Return the effect names in playlist order."""
     if p["category"]:
         kept = categories()["effects"]
         return sorted((n for n in kept if p["category"] in kept[n]), key=lambda n: n.lower())[:200]
@@ -1394,7 +1428,7 @@ def playlist_ids(p, names):
 
 
 def playlist_named(which):
-    """What a scene needs to play a playlist: {"ids", "seconds"}, or None if there is none of that id."""
+    """Return {"ids", "seconds"} for the named playlist, or None if the ID does not exist."""
     p = next((p for p in playlists() if p["id"] == which), None)
     return {"ids": playlist_ids(p, playlist_effects(p)), "seconds": p["seconds"]} if p else None
 
@@ -1404,7 +1438,7 @@ def playlist_revision(playlist):
 
 
 def playlists_shown():
-    """The playlists for a page: each with the effects it plays now, by name and by id."""
+    """Return playlists for the page, with current effect names and IDs."""
     out = []
     for p in playlists():
         names = playlist_effects(p)
@@ -1414,8 +1448,10 @@ def playlists_shown():
 
 
 def play_targets():
-    """Where something can be played: each sync group that has lights, then each scene that plays on its own.
-    "keep" is the scene that holds a timer made for it (a timer on one scene of a group runs on the whole group)."""
+    """List sync groups with lights, then individual scenes without a sync group.
+    The "keep" field identifies the scene that stores the timer.
+    A timer on one group member controls the full group.
+    """
     out = []
     for group in sorted({group_of(s) for s in SCENES if group_of(s)}):
         members = [s for s in SCENES if group_of(s) == group and s["engine"].CONTROLLERS]
@@ -1440,7 +1476,7 @@ def schedule_mark(scene, entries):
 
 
 def schedule_page():
-    """Every scene's timers in one list, for LED Studio's Schedule page: each says which scene keeps it."""
+    """List all timers for the Schedule page. Include the scene that stores each timer."""
     timers, revisions = [], {}
     for s in SCENES:
         engine = s["engine"]
@@ -1457,8 +1493,8 @@ def schedule_page():
 
 
 def save_schedule(body):
-    """Check both ends of a move before changing either. Hold the same memory locks used by the phone."""
-    changes = body.get("changes", [body])          # older pages sent one scene directly
+    """Check both scenes before you move a timer. Hold the same settings locks that the Remote uses."""
+    changes = body.get("changes", [body])          # Earlier pages supplied a scene directly.
     if not isinstance(changes, list) or not 1 <= len(changes) <= 2:
         return "Bad request."
     with LOCK, ExitStack() as locks:
@@ -1534,7 +1570,7 @@ def save_schedule(body):
 
 
 def replay(match, scenes=None):
-    """Scenes that are playing a playlist which has just changed take up the change (the one showing carries on)."""
+    """Apply a playlist change to scenes that play it. Keep the active effect in playback."""
     for scene in SCENES if scenes is None else scenes:
         engine = scene["engine"]
         which = engine.now_playing()["list"] if engine.CONTROLLERS else None
@@ -1548,8 +1584,9 @@ PLAYLIST_CHANGED = "This playlist changed elsewhere. Check the latest version an
 
 
 def change_playlists(body, receipt=None):
-    """Saves a playlist ({"save": {...}}; one with no id is new) or takes one away ({"remove": id}). Returns
-    (problem, the saved playlist's id)."""
+    """Save a playlist with {"save": {...}}. Create an ID if the record has no ID.
+    Delete a playlist with {"remove": id}. Return the error and saved playlist ID.
+    """
     with LOCK, ExitStack() as locks:
         changes = []
         if not KEPT["ready"]:
@@ -1566,7 +1603,7 @@ def change_playlists(body, receipt=None):
             if not any(p["id"] == gone for p in kept):
                 return "That playlist is not there any more.", None
             kept = [p for p in kept if p["id"] != gone]
-            for scene in SCENES:                        # a scene playing it carries on with the effects it had
+            for scene in SCENES:                        # Keep playback of the current effects on scenes that use the removed playlist.
                 engine = scene["engine"]
                 locks.enter_context(engine.MEMORY_LOCK)
                 memory = engine.recall()
@@ -1587,7 +1624,7 @@ def change_playlists(body, receipt=None):
             if wanted["category"] and wanted["category"] not in categories()["categories"]:
                 return "That category is not there any more.", None
             if wanted["category"]:
-                wanted["effects"] = []                  # it holds whatever is in the category
+                wanted["effects"] = []                  # Read the current effects from the category.
                 wanted["ids"] = []
             if fresh and len(kept) >= 50:
                 return "There is room for 50 playlists. Delete one first.", None
@@ -1606,8 +1643,10 @@ def change_playlists(body, receipt=None):
 
 
 def play_on(body):
-    """Plays something on one scene (and the scenes in sync with it) or on a sync group: a playlist ("list"), one
-    effect by name ("effect"), or the lights on or off ("power"). Returns what went wrong, or None."""
+    """Start playback on a scene and its sync peers, or on a sync group.
+    Use "list" for a playlist, "effect" for an effect name, or "power" for on or off.
+    Return an error or None if the operation succeeds.
+    """
     group, on = body.get("group"), body.get("on", True)
     if isinstance(body.get("list"), str) and isinstance(on, bool):
         act = ("/api/playlist", {"list": body["list"], "on": on})
@@ -1644,8 +1683,8 @@ def play_on(body):
         try:
             if not current():
                 return
-            # An effect is only played where it has been drawn for those lights: asking for one that is not there
-            # would stop what they are playing and show nothing.
+            # Start an effect only where it has frames for the lights.
+            # A missing recording would stop existing playback and show no effect.
             if act[0] == "/api/play" and not scene["engine"].design_name(act[1]["id"]):
                 problems.append("%s: that effect is not on these lights yet" % scene["name"])
                 return
@@ -1660,17 +1699,18 @@ def play_on(body):
     for t in threads:
         t.start()
     for t in threads:
-        t.join(6)                                       # lights that do not answer are not waited for
+        t.join(6)                                       # Continue without a reply from an offline light.
     return "; ".join(dict.fromkeys(problems))[:400] or None
 
 
-# ---------- the optional PIN ----------
-# Set from LED Studio's "Mobile view" page. Four digits; keeps the mobile view (and, if chosen, LED Studio too) to
-# people who know it. A device that has entered it is remembered for a month.
+# Optional Remote PIN
+# Set four digits on the Mobile view page in Studio.
+# The PIN controls access to the Remote and can also control access to Studio.
+# The server remembers an accepted device for one month.
 
 PIN_COOKIE = "led_session"
 SESSION_SECONDS = 30 * 86400
-ATTEMPTS = {}               # address -> [wrong tries in a row, not before]
+ATTEMPTS = {}               # Per-address count of incorrect attempts and next permitted time.
 ATTEMPT_LOCK = threading.Lock()
 PAGES = ("/", "/index.html", "/studio", "/studio/", "/studio/index.html")
 
@@ -1678,7 +1718,7 @@ PAGES = ("/", "/index.html", "/studio", "/studio/", "/studio/index.html")
 def settings(*, clearing_pins=False):
     stored = installed_data(SETTINGS)
     if stored is None:
-        # The PIN used to be kept with the first scene's settings: carry it over once.
+        # Migrate the PIN from the first scene's settings one time.
         old = installed_data(os.path.join(MAIN_DATA, "remote-state.json")) or {}
         stored = {"pin": old.get("pin"), "sessions": old.get("sessions") or {}}
     # A malformed record is not consent to disable protection. An explicit
@@ -1698,7 +1738,7 @@ def keep_settings(**changes):
         stored = settings()
         stored.update(changes)
         write_json(SETTINGS, stored)
-    log("Server settings changed: %s" % ", ".join(sorted(changes)), True)        # which, never what
+    log("Server settings changed: %s" % ", ".join(sorted(changes)), True)        # Record the PIN type only.
 
 
 def pin_record():
@@ -1711,7 +1751,7 @@ def pin_hash(pin, salt):
 
 
 def pin_guards(path):
-    """True if this address may only be used by a device that has entered the PIN."""
+    """Return True if this address requires the Remote PIN."""
     p = pin_record()
     if not p or path == "/api/unlock":
         return False
@@ -1726,7 +1766,7 @@ def session_ok(token):
 
 
 def new_session(only=False, **changes):
-    """Remembers one more device as having entered the PIN (or, with only=True, forgets every other device)."""
+    """Add a session for a device that supplied the PIN. With only=True, remove the other sessions."""
     token = secrets.token_urlsafe(24)
     with LOCK:
         now = time.time()
@@ -1738,8 +1778,9 @@ def new_session(only=False, **changes):
 
 
 def try_pin(address, pin, record=None, which="pin"):
-    """Checks a PIN someone typed (the mobile view's, or with record the Preset Protection one). A run of wrong
-    tries from one address makes it wait, longer each time."""
+    """Check the Remote PIN, or the Preset Protection PIN if record supplies it.
+    Increase the wait time after each incorrect attempt from the same address.
+    """
     with ATTEMPT_LOCK:
         key = (which, address)
         tries, wait_until = ATTEMPTS.get(key, [0, 0])
@@ -1755,8 +1796,8 @@ def try_pin(address, pin, record=None, which="pin"):
         return "That PIN is not right." + (" Wait %d seconds before trying again." % pause if pause else "")
 
 
-# Preset Protection: a second, separate PIN that LED Studio asks for before anything is deleted (an effect, a
-# category, a scene). Set on LED Studio's "Preset Protection" page. It is checked here, not just in the page.
+# Preset Protection uses a second PIN for delete operations.
+# Set it on the Preset Protection page. The server checks it before deletion of effects, categories, or scenes.
 
 def protect_record():
     p = settings().get("protect")
@@ -1764,7 +1805,9 @@ def protect_record():
 
 
 def may_delete(handler):
-    """None if this request may delete things; otherwise why not. The page sends the PIN in X-Protect-Pin."""
+    """Check the X-Protect-Pin header for permission to delete.
+    Return None if the request has permission, or return an error.
+    """
     p = protect_record()
     if not p:
         return None
@@ -1775,7 +1818,9 @@ def may_delete(handler):
 
 
 def set_protect(handler, body):
-    """Sets, changes or removes the Preset Protection PIN. Changing or removing it needs the current one."""
+    """Set, change, or remove the Preset Protection PIN.
+    The current PIN is necessary for a change or removal.
+    """
     p = protect_record()
     if p:
         problem = try_pin(handler.client_address[0], body.get("current"), p, "protect")
@@ -1798,7 +1843,9 @@ def pin_settings():
 
 
 def set_pin(body):
-    """Sets, changes or removes the PIN. Returns (problem, session token to give this browser if the PIN was set)."""
+    """Set, change, or remove the Remote PIN.
+    Return the error and the session token for the browser if the call sets a PIN.
+    """
     token = None
     if "pin" in body:
         pin = body["pin"]
@@ -1818,24 +1865,23 @@ def set_pin(body):
     return None, token
 
 
-# ---------- ports: which port each page answers on ----------
-# Normally both pages share one port (8080 unless config.json says otherwise). LED Studio's Advanced page can
-# change it, or give LED Studio a port of its own; the Remote's port then serves the Remote only, while LED
-# Studio's port serves both (so the links inside LED Studio keep working). A change is made in two steps so
-# nobody is locked out: the new ports are opened beside the old ones, the page checks it can reach them, and only
-# then are they kept and the old ones closed. If the page never confirms, the new ports are closed again.
+# HTTP port configuration
+# Both pages use one port by default. Use 8080 unless config.json supplies a different value.
+# Advanced can set a separate Studio port. That port serves both pages. The Remote port serves the Remote.
+# Open the new ports while the old ones stay open. Close the old ports after confirmation from the page.
+# If the page does not confirm access, close the new ports.
 
 DEFAULT_PORT = 8080
 PORTS = {"remote": DEFAULT_PORT, "studio": DEFAULT_PORT}
-LISTENERS = {}              # port -> the server listening on it
-PENDING = {}                # a change waiting to be confirmed: {"remote", "studio", "opened": [ports], "timer"}
-FIXED_PORT = option("port", None)       # given when the server was started: the Advanced page cannot change it
+LISTENERS = {}              # Port number to server instance.
+PENDING = {}                # Unconfirmed change: {"remote", "studio", "opened": [ports], "timer"}.
+FIXED_PORT = option("port", None)       # A startup port overrides the Advanced page.
 
 
 class Listener(ThreadingHTTPServer):
     daemon_threads = True
-    # On Windows "reuse address" would let a second copy of the server open a port this one is already using,
-    # and two servers would drive the same lights. There the port is taken for this server alone.
+    # On Windows, address reuse can allow two instances on one port.
+    # Use exclusive access so only one instance controls the lights.
     allow_reuse_address = os.name != "nt"
 
     def server_bind(self):
@@ -1844,9 +1890,10 @@ class Listener(ThreadingHTTPServer):
         super().server_bind()
 
     def shutdown_request(self, request):
-        """Lets the other end hang up first. Apple's container port forwarder throws away whatever a slower device
-        (a phone on WiFi) has not received yet when this end closes, which cut larger answers short. A browser
-        hangs up as soon as it has the whole answer; anything that never does is given 15 seconds."""
+        """Wait for the client to close the connection, for a maximum of 15 seconds.
+        Apple container port forwarding can discard unsent response data if the server closes first.
+        A browser normally closes the connection after it receives the full response.
+        """
         give_up = time.monotonic() + 15
         try:
             while time.monotonic() < give_up:
@@ -1862,38 +1909,32 @@ def valid_port(value):
     return isinstance(value, int) and not isinstance(value, bool) and 1024 <= value <= 65535
 
 
-# ---------- the secure port ----------
-# A phone's browser lets a page use the camera only over a secure (https) connection, and the mobile view maps the
-# lights with the camera. So the mobile view is also on a secure port, with a certificate this server makes for
-# itself (secure.py); the first visit from each phone shows a warning to tap through. It is port 8443, whatever port
-# the Remote is on: a phone that has been told to go ahead in spite of the warning is told so for one address and
-# port, and so is a firewall's rule and a container's published port, so it should not move when the Remote's does.
-# If 8443 is taken, the next one free up to 8452 is used (the page is told which: /api/secure). --secure-port names
-# another, and that one only (0 for none). LED Studio itself is not on it.
+# Secure Remote
+# Phone browsers require HTTPS for camera access. secure.py supplies a self-signed certificate.
+# Use port 8443 or the next available port through 8452. /api/secure reports the port.
+# Keep the HTTPS port independent of the Remote port so certificate exceptions and network rules remain valid.
+# --secure-port selects one port. A value of 0 disables HTTPS. Studio uses HTTP.
 
 SECURE = {"port": 0, "why": "", "addresses": []}
 SECURE_PORT = 8443
 
 
-# ---------- the names this server is opened by ----------
-# A web page anywhere can make a browser at home fetch from this server, by pointing a name of its own at this
-# machine's address ("DNS rebinding"): the browser then takes this server for that website and lets its pages read
-# and change everything here, with no PIN set. What gives such a request away is the name it asks for. So only
-# requests are answered that ask for this server by an address in numbers, by a plain name with no dot in it (this
-# computer's own name), by a name that only a home network gives out (HOME_ENDINGS), or by a name the owner has
-# said may be used (--hosts, LED_STUDIO_HOSTS, or "hosts" in server-settings.json): their own domain, a VPN's name
-# for this machine, a proxy in front of it.
+# Host name validation
+# DNS rebinding can let a browser use the origin of an external site to reach a local server.
+# Check the Host header before processing a request. Accept numeric addresses, names with no dot,
+# local suffixes from HOME_ENDINGS, and names added by the owner.
+# Read additional names from --hosts, LED_STUDIO_HOSTS, or "hosts" in server-settings.json.
 
 HOME_ENDINGS = (".local", ".lan", ".home", ".home.arpa", ".internal", ".intranet", ".localdomain", ".localhost", ".fritz.box")
 MORE_HOSTS = {h.strip().lower().strip(".") for h in (option("hosts", "") or "").split(",") if h.strip()}
 
 
 def host_allowed(header):
-    """May a request that asks for this server by this Host header be answered?"""
+    """Check whether the request's Host header names an address that this server permits."""
     host = (header or "").strip().lower()
     if not host:
-        return True                                     # (nothing asked for by name: no browser sends that)
-    if host.startswith("["):                            # an IPv6 address, [..] or [..]:port
+        return True                                     # Request has no Host header.
+    if host.startswith("["):                            # An IPv6 address can use brackets and an optional port.
         name = host[1:host.find("]")] if "]" in host else host
     else:
         name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
@@ -1908,13 +1949,13 @@ def host_allowed(header):
     if "." not in name or name.endswith(HOME_ENDINGS):
         return True
     more = MORE_HOSTS | {h.strip().lower().strip(".") for h in more_hosts()}
-    # (a name given without a dot is that one name, which is let in above anyway: it is never an ending, so that
-    # "com" typed by mistake does not let in every site whose name ends in it)
+    # A name with no dot can match only as a full name.
+    # For example, "com" does not allow names that end in ".com".
     return any(name == h or ("." in h and name.endswith("." + h)) for h in more if h)
 
 
 def is_led_studio(port):
-    """Is it LED Studio that answers on this port of this machine (and not some other program)?"""
+    """Check that the service at this local port is LED Studio."""
     try:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
         try:
@@ -1932,18 +1973,19 @@ class SecureListener(Listener):
 
     def get_request(self):
         sock, address = self.socket.accept()
-        sock.settimeout(30)                              # the greeting is done by the thread that answers, not here
+        sock.settimeout(30)                              # The request thread does the TLS handshake.
         return self.context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), address
 
     def handle_error(self, request, client_address):
-        # A browser that does not know the certificate yet hangs up in the middle of the greeting, and so does
-        # anything that speaks plain http to this port: neither is worth a line in the log.
+        # A browser can close a handshake for an untrusted certificate.
+        # A plain HTTP connection to this port can also fail. Omit both events from the log.
         if not isinstance(sys.exc_info()[1], OSError):
             super().handle_error(request, client_address)
 
 
 def open_secure(remote):
-    """Starts answering on the secure port. Whatever goes wrong is kept in SECURE["why"]; the server runs without."""
+    """Open the HTTPS port. If this fails, write the error to SECURE["why"] and continue without HTTPS.
+    """
     wanted = option("secure-port", os.environ.get("LED_STUDIO_SECURE_PORT"))
     if wanted is None:
         tries = [p for p in range(SECURE_PORT, SECURE_PORT + 10) if p not in LISTENERS and p not in (remote, PORTS["studio"])]
@@ -1963,7 +2005,7 @@ def open_secure(remote):
         import secure
         import ssl
         context, named, fresh = secure.context(os.path.join(MAIN_DATA, "secure"))
-    except Exception as e:                               # no ssl in this Python, or the folder cannot be written
+    except Exception as e:                               # SSL is unavailable, or the data folder is not writable.
         SECURE["why"] = "%s: %s" % (e.__class__.__name__, e)
         log("The secure port could not be opened: %s" % SECURE["why"])
         return
@@ -1972,7 +2014,7 @@ def open_secure(remote):
         try:
             server = SecureListener(("0.0.0.0", port), Front)
             break
-        except OSError as e:                             # taken by another program: the next one
+        except OSError as e:                             # Try the next port if another program uses this one.
             SECURE["why"] = "port %d cannot be used (%s)" % (port, e.strerror or e.__class__.__name__)
     if server is None:
         if len(tries) > 1:
@@ -1987,7 +2029,7 @@ def open_secure(remote):
 
 
 def saved_ports():
-    """The ports to use: the one given at start-up, else the ones chosen on the Advanced page, else config.json's."""
+    """Select ports from startup options, Advanced page settings, or config.json, in that order."""
     if FIXED_PORT is not None:
         return int(FIXED_PORT), int(FIXED_PORT)
     base = read_dict(MAIN_CONFIG).get("port", DEFAULT_PORT)
@@ -2000,8 +2042,9 @@ def saved_ports():
 
 
 def listen(ports):
-    """Starts listening on each of these ports that is not open yet. Returns (the ports it opened, None), or
-    ([], what went wrong) with nothing opened."""
+    """Open the requested ports that are not open.
+    Return the opened ports and None. On failure, close the new ports and return an empty list and the error.
+    """
     fresh = {}
     for port in sorted(set(ports) - set(LISTENERS)):
         try:
@@ -2017,7 +2060,7 @@ def listen(ports):
 
 
 def stop_listening(ports):
-    """Closes these ports a moment from now, so an answer that is on its way out through one still arrives."""
+    """Close the ports after a short delay so a response already in progress can complete."""
     def close(server):
         time.sleep(1.5)
         server.shutdown()
@@ -2029,23 +2072,24 @@ def stop_listening(ports):
 
 
 def drop_pending(token=None):
-    """Gives up a change that was never confirmed: the ports opened for it are closed again."""
+    """Cancel an unconfirmed port change. Close the ports that it opened."""
     with LOCK:
-        if PENDING and (token is None or PENDING.get("token") is token):      # not a newer change than the one that timed out
+        if PENDING and (token is None or PENDING.get("token") is token):      # Cancel only the port change that timed out.
             PENDING["timer"].cancel()
             stop_listening([p for p in PENDING["opened"] if p not in PORTS.values()])
             PENDING.clear()
 
 
 def home_address():
-    """The address phones on the home network reach this machine at, or None: no network just now, or this is a
-    container, whose own address is not the one the computer it runs on is reached at."""
+    """Return the address that phones use to reach the server on the local network.
+    Return None if there is no network connection or if the server runs in a container.
+    """
     if os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv"):
         return None
     try:
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            probe.connect(("192.0.2.1", 9))              # nothing is sent: this only asks which address would be used
+            probe.connect(("192.0.2.1", 9))              # Get the local address without sending a packet.
             found = probe.getsockname()[0]
         finally:
             probe.close()
@@ -2055,20 +2099,22 @@ def home_address():
 
 
 def more_hosts():
-    """The other names the owner has said this server may be opened by, on the Advanced page."""
+    """Return the additional host names from the Advanced page."""
     return [h for h in (settings().get("hosts") or []) if isinstance(h, str)]
 
 
 def set_hosts(given):
-    """Keeps the names from the Advanced page: a list, or one line with commas or spaces between. Returns what is
-    wrong with them, or None."""
+    """Save additional host names from the Advanced page.
+    Accept a list or a line with names separated by commas or spaces.
+    Return an error for invalid names, or None if the save completes.
+    """
     names = given if isinstance(given, list) else re.split(r"[\s,;]+", given) if isinstance(given, str) else None
     if names is None:
         return "Bad request."
     clean = []
     for n in names:
         n = str(n).strip().lower().strip(".")
-        n = re.sub(r"^[a-z]+://", "", n).split("/")[0].rsplit(":", 1)[0].strip(".") if n else n      # (a whole address pasted in: its name)
+        n = re.sub(r"^[a-z]+://", "", n).split("/")[0].rsplit(":", 1)[0].strip(".") if n else n      # For a full URL, use its host name.
         if not n:
             continue
         if not re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*", n) or len(n) > 253:
@@ -2088,8 +2134,11 @@ def port_settings():
 
 
 def change_ports(body):
-    """Step one {remote, studio}: open the new ports beside the old. Step two {confirm: true}: keep them and close
-    the old ones, or {cancel: true}: close them again. Returns (what went wrong or None, what to send back)."""
+    """Open the new ports from {remote, studio} while the old ports stay open.
+    Use {confirm: true} to keep the new ports and close the old ports.
+    Use {cancel: true} to close the new ports.
+    Return the error or None, and the response data.
+    """
     with LOCK:
         if body.get("confirm") or body.get("cancel"):
             if not PENDING:
@@ -2116,7 +2165,7 @@ def change_ports(body):
         remote, studio = body.get("remote"), body.get("studio")
         if not valid_port(remote) or not valid_port(studio):
             return "A port is a whole number from 1024 to 65535.", None
-        carried = []                                    # ports an earlier, unconfirmed request opened that this one wants too
+        carried = []                                    # Keep ports from the earlier unconfirmed request if the new request needs them.
         if PENDING:
             PENDING["timer"].cancel()
             carried = [p for p in PENDING["opened"] if p in (remote, studio) and p in LISTENERS]
@@ -2137,21 +2186,22 @@ def change_ports(body):
         return None, {"pending": True, "remote": remote, "studio": studio}
 
 
-# ---------- requests ----------
+# HTTP request handlers
 
 class Front(BaseHTTPRequestHandler):
-    """Answers the few things that belong to the whole server (the PIN, the list of scenes), and hands everything
-    else to the engine of the scene this device has chosen."""
+    """Process server requests, such as PIN and scene-list requests.
+    Send other requests to the engine of the selected scene.
+    """
     server_version = "LEDStudio/17"
 
     def _send(self, status, body, content_type="application/json; charset=utf-8", session=None):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
-        if status >= 400:                               # a refusal or a failure: note it, with the words that were sent
+        if status >= 400:                               # Log the response text for a refusal or failure.
             said = body.decode("utf-8", "replace") if isinstance(body, bytes) else json.dumps(body)
             log("Answered %d to %s %s from %s: %s" % (status, self.command, one_line(self.path, 200), self.client_address[0], one_line(said, 300)),
                 detail=status in (401, 503) or (status == 404 and self.command == "GET"))
         self.send_response(status)
-        if session:                                     # this device has just entered (or set) the PIN: remember it
+        if session:                                     # Save the device session after PIN entry or setup.
             self.send_header("Set-Cookie", "%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax" % (PIN_COOKIE, session, SESSION_SECONDS))
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
@@ -2167,7 +2217,9 @@ class Front(BaseHTTPRequestHandler):
         return None
 
     def _json(self, limit):
-        """The request's body as a dict, or None. Leaves the raw bytes in self.body_read for the engine."""
+        """Return the request body as a dictionary, or None.
+        Keep the raw bytes in self.body_read for the scene engine.
+        """
         length = int(self.headers.get("Content-Length") or 0)
         self.body_read = self.rfile.read(length) if 0 < length <= limit else b""
         try:
@@ -2177,18 +2229,19 @@ class Front(BaseHTTPRequestHandler):
         return body if isinstance(body, dict) else None
 
     def _own_page(self):
-        """Changes to the server's own settings are only accepted from LED Studio's page."""
+        """Allow changes to server settings only from the Studio page."""
         origin = self.headers.get("Origin")
         return not origin or urllib.parse.urlsplit(origin).netloc == self.headers.get("Host")
 
     def _scene(self, studio):
-        """The scene this device has chosen, or the first one. LED Studio can also name one for a single request
-        (X-Scene), which is how it sends a design to every synced scene."""
+        """Return the selected scene, or the first scene if there is no selection.
+        Studio uses X-Scene to select a scene for one request during group publication.
+        """
         return scene_named(self.headers.get("X-Scene")) or scene_named(self._cookie("led_studio_scene" if studio else "led_scene")) or SCENES[0]
 
     def _route(self):
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
-        if not SCENES:                                  # the first second after starting, before the scenes are loaded
+        if not SCENES:                                  # The first second of startup before scene loading.
             self._send(503, {"error": "Starting"})
             return
         if not host_allowed(self.headers.get("Host")):
@@ -2201,10 +2254,10 @@ class Front(BaseHTTPRequestHandler):
             return
         studio = path == "/studio" or path.startswith("/studio/")
         if studio and self.server.server_address[1] != PORTS["studio"]:
-            self._send(404, b"Not found", "text/plain; charset=utf-8")      # LED Studio has a port of its own
+            self._send(404, b"Not found", "text/plain; charset=utf-8")      # Studio uses a separate port.
             return
         if pin_guards(path) and not session_ok(self._cookie(PIN_COOKIE)):
-            if self.command == "GET" and path in PAGES:         # a page: show the keypad in its place
+            if self.command == "GET" and path in PAGES:         # Show the PIN keypad in place of the requested page.
                 with open(os.path.join(HERE, "lock.html"), "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
             else:
@@ -2250,7 +2303,7 @@ class Front(BaseHTTPRequestHandler):
         if path == "/api/map/targets" and self.command == "GET":
             self._send(200, {"scenes": [s["engine"].map_about() for s in SCENES if s["engine"].CONTROLLERS]})
             return
-        if path == "/api/secure" and self.command == "GET":       # for the mobile view: where its secure port is, and whether this is it
+        if path == "/api/secure" and self.command == "GET":       # Report the secure Remote port and whether this connection uses it.
             self._send(200, {"port": SECURE["port"], "secure": self.server.server_address[1] == SECURE["port"] and bool(SECURE["port"])})
             return
         if path == "/api/unlock" and self.command == "POST":
@@ -2261,7 +2314,7 @@ class Front(BaseHTTPRequestHandler):
             else:
                 self._send(200, {"ok": True}, session=new_session() if pin_record() else None)
             return
-        if path in ("/api/clientlog", "/studio/api/clientlog"):    # a page reporting an error it ran into
+        if path in ("/api/clientlog", "/studio/api/clientlog"):    # Browser error report.
             body = self._json(8000) if self.command == "POST" else None
             if body is not None:
                 note_page(self, body, studio)
@@ -2327,8 +2380,8 @@ class Front(BaseHTTPRequestHandler):
                 self._send(200, page)
             return
         if path in ("/studio/api/playlists", "/api/playlists", "/studio/api/play"):
-            # The playlists belong to the whole server, so they are answered here and not by a scene. LED Studio's
-            # pages and the mobile view both keep them; only LED Studio plays on a scene or group of its choosing.
+            # The server owns playlists for Studio and the Remote.
+            # Only Studio can select the target scene or group for playback through these routes.
             if self.command == "GET" and not path.endswith("/play"):
                 self._send(200, playlists_page())
                 return
@@ -2356,7 +2409,7 @@ class Front(BaseHTTPRequestHandler):
             refused = may_delete(self) if wanted is not None and len(wanted["categories"]) < len(categories()["categories"]) else None
             if wanted is None:
                 self._send(400, b"Bad request.", "text/plain; charset=utf-8")
-            elif refused:                               # a category is being deleted
+            elif refused:                               # Category deletion.
                 self._send(403, refused.encode("utf-8"), "text/plain; charset=utf-8")
             else:
                 problem = save_categories(wanted, raw.get("rename"), raw.get("revision", ""))
@@ -2378,7 +2431,7 @@ class Front(BaseHTTPRequestHandler):
                 return
             body = self._json(200000) if self.command == "POST" and self._own_page() else None
             refused = may_delete(self) if isinstance(body, dict) and "forget" in body else None
-            if refused:                                 # a kept scene is being deleted
+            if refused:                                 # Saved arrangement deletion.
                 self._send(403, refused.encode("utf-8"), "text/plain; charset=utf-8")
                 return
             problem = "Bad request." if not isinstance(body, dict) else save_builder(body)
@@ -2399,7 +2452,7 @@ class Front(BaseHTTPRequestHandler):
             if body is None:
                 self._send(403 if not self._own_page() else 400, b"Bad request.", "text/plain; charset=utf-8")
                 return
-            if "hosts" in body:                         # the other names it is opened by (nothing to do with the ports)
+            if "hosts" in body:                         # Additional host names.
                 problem, reply = set_hosts(body["hosts"]), None
                 reply = None if problem else port_settings()
             else:
@@ -2451,7 +2504,7 @@ class Front(BaseHTTPRequestHandler):
                 self._send(200, {"on": bool(protect_record())})
             return
         if self.command == "DELETE" and path.startswith("/studio/api/my-effects/"):
-            refused = may_delete(self)                  # an effect is being deleted
+            refused = may_delete(self)                  # Effect deletion.
             if refused:
                 self._send(403, refused.encode("utf-8"), "text/plain; charset=utf-8")
                 return
@@ -2483,7 +2536,7 @@ class Front(BaseHTTPRequestHandler):
                 scene = self._scene(studio)
             # Speed is shared directly and is saved on followers after the initiating write succeeds.
             if self.command == "POST" and path in SYNCED_ACTIONS and path != "/api/speed" and self._own_page():
-                body = self._json(16384)                # what is chosen on one synced scene is chosen on all
+                body = self._json(16384)                # Repeat the selection on each sync group member.
                 if path == "/api/playlist" and isinstance(body, dict) and "ids" not in body:
                     guarded = timer_mirror(scene)
                     if isinstance(body.get("list"), str) and isinstance(body.get("on"), bool) and playlist_named(body["list"]):
@@ -2492,19 +2545,20 @@ class Front(BaseHTTPRequestHandler):
                         self.current_action = lambda: False
                 elif isinstance(body, dict):
                     self.current_action = mirror(scene, path, body)
-        # From here on the request is the scene's own: its engine's handler finishes it.
+        # Send other requests to the selected scene engine.
         self.__class__ = scene["engine"].Handler
         getattr(self, "do_" + self.command)()
 
     def route(self):
-        """Every request comes through here. An error that nothing further in dealt with is written to the log in
-        full, and the page is told in plain words instead of being left waiting."""
+        """Route each request.
+        Write full diagnostic details for an unhandled error to the log. Send an error response to the page.
+        """
         began, asked = time.monotonic(), (self.command, self.path)
         try:
             self._route()
             if LOG["detail"] and not asked[1].endswith("/api/clientlog"):
                 sent = getattr(self, "body_read", b"")
-                # what came with it is only written for requests that carry no PIN
+                # Log body data only for requests without PINs.
                 sensitive = re.search(r"/(mobile|pin|protect|unlock|lock)\b", urllib.parse.unquote(asked[1]), re.I)
                 with_it = "" if not sent or sensitive else " with " + logbook.safe_text(sent)
                 log("%s %s %s%s -> %s in %d ms" % (self.client_address[0], asked[0], logbook.safe_path(asked[1]), with_it, getattr(self, "status_sent", "?"),
@@ -2530,19 +2584,20 @@ class Front(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_DELETE = route
 
     def send_response(self, code, message=None):
-        self.status_sent = code                         # for the request's line in the detailed log
+        self.status_sent = code                         # Fields for the detailed request log.
         BaseHTTPRequestHandler.send_response(self, code, message)
 
     def log_message(self, fmt, *args):
-        # Every change asked of the server is noted (never what was sent with it). Plain reads are left to the
-        # detailed log, which has a fuller line for every request (see route()).
+        # Log server changes without the request body.
+        # Detailed logging also includes read requests. See route().
         if not LOG["detail"] and self.command in ("POST", "PUT", "DELETE") and not self.path.endswith("/api/clientlog"):
             log("%s %s" % (self.client_address[0], one_line(logbook.safe_path(fmt % args), 300)), where="request")
 
 
 def hand_back_all(seconds=15):
-    """Ends every scene's feed and hands its lights back to their owner, all scenes at once, waiting no longer
-    than `seconds` in all."""
+    """Stop streaming and release the lights for all scenes in parallel.
+    Wait no longer than seconds for all scenes to complete.
+    """
     def one(s):
         try:
             s["engine"].shutdown()
@@ -2557,31 +2612,31 @@ def hand_back_all(seconds=15):
 
 
 if __name__ == "__main__":
-    if "--clear-pin" in sys.argv[1:]:               # for a forgotten PIN: python3 server.py --clear-pin
+    if "--clear-pin" in sys.argv[1:]:               # Clear the PIN with python3 server.py --clear-pin.
         write_json(SETTINGS, dict(settings(clearing_pins=True), pin=None, sessions={}, protect=None))
         print("The PINs have been cleared: the mobile view and LED Studio are open again, and Preset Protection is off.")
         sys.exit(0)
-    if "--reset-ports" in sys.argv[1:]:             # for a port that cannot be reached: python3 server.py --reset-ports
+    if "--reset-ports" in sys.argv[1:]:             # Reset unreachable ports with python3 server.py --reset-ports.
         keep_settings(ports=None)
         print("The ports chosen in LED Studio have been forgotten. Restart the server and both pages are back on port %d."
               % saved_ports()[0])
         sys.exit(0)
-    if "--show-ports" in sys.argv[1:]:              # for install.sh: the Remote's port, then LED Studio's
+    if "--show-ports" in sys.argv[1:]:              # For install.sh, report the Remote port first, then the Studio port.
         print("%d %d" % saved_ports())
         sys.exit(0)
     open_log()
     try:
-        settings()                  # even when a command-line port overrides the saved ports
+        settings()                  # Show the ports even if a command-line option overrides them.
         remote, studio = saved_ports()
     except RecoveryError as err:
         sys.exit(str(err))
-    opened, problem = listen([remote, studio])              # before anything else: if another copy is running, stop here
+    opened, problem = listen([remote, studio])              # Stop at startup if another instance is running.
     if problem and FIXED_PORT is None and (remote, studio) != (DEFAULT_PORT, DEFAULT_PORT):
         print(problem.replace(" Nothing was changed.", "") + " Using port %d for both pages instead." % DEFAULT_PORT, flush=True)
         remote = studio = DEFAULT_PORT
         opened, problem = listen([remote])
     if problem:
-        # (said as it is: another copy of LED Studio, or some other program that has the port)
+        # Report whether LED Studio or another program uses the port.
         print(problem.replace(" Nothing was changed.", "") + (" LED Studio is already running." if is_led_studio(remote) or is_led_studio(studio)
               else " Another program is using it. Close that program, or start LED Studio on another port:  server.py --port 8081"), flush=True)
         sys.exit(1)
@@ -2606,9 +2661,9 @@ if __name__ == "__main__":
         print("No secure port (%s): mapping the lights with a phone's camera will not work" % (SECURE["why"] or "not opened"), flush=True)
     if not any(s["engine"].CONTROLLERS for s in SCENES):
         print("Not set up yet: open /studio/ in a computer's browser and follow the setup.", flush=True)
-    # Until it is told to stop: by Ctrl+C, by the system (SIGTERM, as a service is stopped), or by a file named
-    # server.stop appearing beside server.pid (how the Windows setup program asks, where there is no such signal).
-    # Then every light the feed had borrowed is handed back before the program ends.
+    # Stop on Ctrl+C, SIGTERM, or server.stop next to server.pid.
+    # The Windows installer uses the stop file.
+    # Release all lights from live control before the process exits.
     stop_file, leaving = os.path.join(MAIN_DATA, "server.stop"), threading.Event()
     try:
         os.remove(stop_file)

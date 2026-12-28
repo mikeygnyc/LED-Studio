@@ -1,31 +1,29 @@
-"""The engine for one scene: one group of lights, with its own designs, playlist, timers and settings.
+"""Operate the lights and store data for one scene.
 
-server.py loads this file once for every scene (each copy gets its own SCENE settings, so nothing is shared
-between scenes by accident) and passes each request on to the copy for the scene that phone or browser has chosen.
-A scene's engine serves two pages:
-  * the mobile view, where people tap a design to play;
-  * LED Studio (under /studio/), the 3D simulator and effect editor.
+A scene is a named group of lights with its own designs, playlist, timers, and settings.
+server.py loads a separate copy of this module for each scene.
+It sends each request to the engine of the scene that the browser selects.
+The Remote starts playback. Studio at /studio/ provides the 3D view and the effect editor.
 
-Two kinds of design show up on the mobile view:
-  * library designs, sent here by LED Studio and kept in the scene's library folder. They are played by streaming
-    the frames to the lights, so nothing is stored on the controllers and switching is instant.
-  * effects already stored on the controllers (for example ones saved with the Twinkly app).
+The Remote lists designs from the scene library and effects on the controllers.
+LED Studio streams library frames for immediate playback without storage on the controller.
+Library playback stops when the server stops.
+The server signs in to the controllers and reads their effect lists and 3D maps.
+It can select a stored effect, set the mode and brightness, and send live frames.
+It does not change firmware, network settings, groups, names, stored maps, or LED driver settings.
 
-Everything the lights show from here is a live feed: this program streams the frames, and they only play while it
-is running. It only uses everyday controller requests: log in, read the stored list and the 3D map, choose a
-stored effect, switch mode, set brightness, and send live frames. It never stores, deletes or changes anything on
-the controllers, and never touches firmware, network settings, grouping, names, the stored layout or LED driver
-settings.
-
-SCENE, set by server.py before this file runs:
-  id, config (path of this scene's controllers file), layout (path of its 3D mapping), data (folder for its library,
-  previews and settings), name() -> its name, scenes() -> every scene as [{id, name}], used_by(ip) -> the name of
-  another scene already using that address (or None), alive (False once the scene has been removed),
-  synced() -> True while this scene is playing in step with others, mirror(path, body) -> repeat an action on
-  the scenes in sync with this one and return a check for whether it is still current. timer_mirror() gives
-  the same operation guarded against changes during a timer's lookup. categories() returns the saved categories,
-  log(text) -> a line for the server's log, hue_keys(bridge address) -> the keys that bridge gave (or None) and
-  hue_keep(bridge address, keys) to keep them, scene_mark() -> a fingerprint of every scene's map and place.
+server.py supplies SCENE before it loads this module.
+- id identifies the scene.
+- config, layout, and data give the paths to the controller file, map, and data folder.
+- name() gives the scene name. scenes() gives every scene ID and name.
+- used_by(ip) gives the name of the other scene that uses the address, or None.
+- alive becomes False if the server removes the scene.
+- synced() gives the synchronization status.
+- mirror(path, body) repeats an action on the sync group and returns a validity check.
+- timer_mirror() also checks for changes during timer lookup.
+- categories() gives the saved categories. log(text) writes a log entry.
+- hue_keys(address) gives the bridge keys or None. hue_keep(address, keys) saves the keys.
+- scene_mark() gives a fingerprint of all scene maps and positions.
 """
 import base64
 import catalog
@@ -67,13 +65,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def note(text, detail=False, where=None):
-    """Adds to the server's log (log() in server.py), marked with this scene's name and with where in the program
-    it was written from. detail=True is only kept while "Detailed logging" is switched on in LED Studio."""
+    """Write a server log entry with the scene name and the source location.
+    For detail=True, write the entry only if Detailed logging is on.
+    """
     write = SCENE.get("log")                        # noqa: F821
     if write and (not detail or logbook.STATE["detail"]):
         try:
             write("[%s] %s" % (SCENE["name"](), text), detail, where or logbook.where(1))       # noqa: F821
-        except TypeError:                           # a server from before the log said where each line came from
+        except TypeError:                           # Compatibility with a server that does not log the source location.
             write("[%s] %s" % (SCENE["name"](), text), detail)       # noqa: F821
 
 
@@ -83,16 +82,16 @@ try:
     with open(CONFIG_PATH, encoding="utf-8") as f:
         CONFIG = json.load(f)
 except (OSError, ValueError):
-    CONFIG = {}                                     # not set up yet: LED Studio's setup wizard writes this file
+    CONFIG = {}                                     # The Setup Wizard creates this file.
 if not isinstance(CONFIG, dict):
     CONFIG = {}
 
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # always talk to the lights directly
-TIMEOUT = 6                 # seconds to wait for a device to answer
-RETRY_TIMEOUT = 2.5         # ...and for one that did not answer last time, when health() tries it again
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # Connect directly to the lights without a proxy.
+TIMEOUT = 6                 # Device response timeout in seconds.
+RETRY_TIMEOUT = 2.5         # Shorter timeout for health() requests to an offline device.
 
 DATA = SCENE["data"]                               # noqa: F821
-STUDIO = os.path.join(HERE, "studio")               # LED Studio's page, its effects and the ones made in it
+STUDIO = os.path.join(HERE, "studio")               # Studio page, bundled effects, and user effects.
 MY_EFFECTS = os.path.join(STUDIO, "my-effects")
 LAYOUT = SCENE["layout"]                           # noqa: F821  the lights' 3D mapping: one copy, used by both pages
 LAYOUT_BACKUPS = os.path.join(os.path.dirname(os.path.abspath(LAYOUT)), "layout-backups")
@@ -106,8 +105,7 @@ MAX_PREVIEW = 3 * 1024 * 1024
 MAX_SCRIPT = 300 * 1024
 MAX_BACKUP = 400 * 1024 * 1024
 
-# Files the page needs for editing a design on the phone: the effect runner (sent with the script library
-# joined on), and the lights' layout.
+# The Remote editor uses the effect worker, script library, and layout.
 STATIC = {
     "/effect-worker.js": ("effect-worker.js", "text/javascript; charset=utf-8"),
     "/runtime/Color.js": (os.path.join("runtime", "Color.js"), "text/javascript; charset=utf-8"),
@@ -117,27 +115,26 @@ STATIC = {
     "/runtime/LEDPaint.js": (os.path.join("runtime", "LEDPaint.js"), "text/javascript; charset=utf-8"),
     "/runtime/FlatEffects.js": (os.path.join("runtime", "FlatEffects.js"), "text/javascript; charset=utf-8"),
     "/runtime/Compose.js": (os.path.join("runtime", "Compose.js"), "text/javascript; charset=utf-8"),  # Effect Wizard effects
-    "/runtime/Presets.js": (os.path.join("runtime", "Presets.js"), "text/javascript; charset=utf-8"),  # the kinds of layer that were effect scripts
-    "/layout.json": ("layout.json", "application/json; charset=utf-8"),      # the same file LED Studio edits
-    # mapping the lights with the phone's camera: the screen, and the sums that read the film (the Studio's own copy)
+    "/runtime/Presets.js": (os.path.join("runtime", "Presets.js"), "text/javascript; charset=utf-8"),  # Layer effects from preset scripts.
+    "/layout.json": ("layout.json", "application/json; charset=utf-8"),      # Layout file for Studio and the Remote.
+    # Camera mapping page and the shared Studio decoder.
     "/mapview.js": ("mapview.js", "text/javascript; charset=utf-8"),
     "/exclusions.js": (os.path.join("studio", "js", "exclusions.js"), "text/javascript; charset=utf-8"),
     "/mapper.js": (os.path.join("studio", "js", "mapper.js"), "text/javascript; charset=utf-8"),
-    # the shape a scene's lights are drawn in (the Studio's own copy, so that the phone draws them the same)
+    # Shared scene geometry for Studio and the Remote.
     "/shape.js": (os.path.join("studio", "js", "shape.js"), "text/javascript; charset=utf-8"),
     "/publish.js": (os.path.join("studio", "js", "publish.js"), "text/javascript; charset=utf-8"),
     "/playlist-edits.js": (os.path.join("studio", "js", "playlist-edits.js"), "text/javascript; charset=utf-8"),
 }
 MAX_DESIGN = 40 * 1024 * 1024
-# Sent with the effect runner (effect-worker.js), where effect scripts are run. The browser then lets that
-# worker load nothing and connect to nothing: no requests to this server, the lights or the internet.
-# 'unsafe-eval' is what lets it run an effect script at all.
+# The effect worker uses unsafe-eval to run effect scripts.
+# Its content security policy blocks resource loads and network connections.
 WORKER_POLICY = "default-src 'none'; script-src 'unsafe-eval'; connect-src 'none'"
 WORKER_LIBRARY = ("Color.js", "Frame.js", "Led.js", "Projection.js", "Compose.js", "LEDPaint.js", "FlatEffects.js", "Presets.js")
 
 
 def effect_runner(path):
-    """effect-worker.js with the script library in front of it, as one file."""
+    """Combine the script library and effect-worker.js into one file, in that order."""
     parts = []
     for name in WORKER_LIBRARY:
         with open(os.path.join(HERE, "runtime", name), "rb") as f:
@@ -148,15 +145,15 @@ def effect_runner(path):
 
 
 def send_runner(handler, path, content_type):
-    """Sends the effect runner. It is half a megabyte and asked for afresh for every effect that is drawn, so the
-    browser is let keep it: it still asks each time (no-cache), with the mark of the copy it has, and is told in a
-    line when that copy is still the one (304). A changed file here changes the mark, so a kept copy is never stale."""
+    """Send the effect worker and its cache identifier.
+    The response is approximately 0.5 MB. The browser revalidates its copy for each render.
+    Return HTTP 304 if the identifier matches. A file change gives a different identifier.
+    """
     data = effect_runner(path)
     digest = hashlib.sha1(data).hexdigest()
-    # Two marks, both made from what the file holds. Browsers take no ETag from a server that answers as this one
-    # does (HTTP/1.0), only a date: so the date sent is not when a file was changed (two versions can share that)
-    # but one worked out from the contents, somewhere in the years 2000 to 2022. The browser hands it back as it
-    # was given, and it is the same date only for the same contents.
+    # Calculate the ETag and date from the file contents.
+    # Browsers can use the date for HTTP/1.0 cache validation.
+    # The generated date is between 2000 and 2022. A file modification time can be the same for two versions.
     mark, dated = '"%s"' % digest[:20], email.utils.formatdate(946684800 + int(digest[:10], 16) % 700000000, usegmt=True)
     same = handler.headers.get("If-None-Match") == mark or handler.headers.get("If-Modified-Since") == dated
     handler.send_response(304 if same else 200)
@@ -173,7 +170,7 @@ def send_runner(handler, path, content_type):
 
 
 def preview_version(uid):
-    """A number that changes when the design's preview changes, or None if it has none."""
+    """Return the version of the design preview, or None if there is no preview."""
     if not uid or not DESIGN_ID.match(uid):
         return None
     try:
@@ -187,7 +184,7 @@ class ControllerError(Exception):
 
 
 class SignInError(ControllerError):
-    """Sign-in failed before the controller could be asked for anything else."""
+    """The controller did not accept sign-in. The server sent no subsequent requests."""
 
     def __init__(self, message, status=None, step=None):
         super().__init__(message)
@@ -227,7 +224,7 @@ def is_gen1_gestalt(g, previous=None):
 
 
 def twinkly_rt_version(g, fw_version="", previous=None):
-    """A missing firmware answer must never change a confirmed protocol."""
+    """Keep the confirmed protocol if the firmware request gives no reply."""
     if twinkly_pro(g):
         return 3
     gen1 = is_gen1_gestalt(g, previous)
@@ -242,7 +239,7 @@ def twinkly_rt_version(g, fw_version="", previous=None):
 
 
 def default_cone_coords(n):
-    """A default 3D cone spiral for a controller that does not expose a stored 3D map (such as Gen 1)."""
+    """Return a default 3D cone spiral for a controller without a stored map, such as Gen 1."""
     if n <= 0:
         return []
     turns = max(4.0, round(n / 25.0))
@@ -270,8 +267,8 @@ class Controller:
         self._status_cache = None
         self.empty_verify = False
         self.lock = threading.RLock()
-        self.live_lock = threading.Lock()  # only a mode change gates frames, not a slow status poll
-        self.down = False           # it did not answer last time; health() keeps trying it in the background
+        self.live_lock = threading.Lock()  # Block frame output during a mode change only. Status polls run independently.
+        self.down = False           # The last request failed. health() sends retry probes in the background.
         self.wait = TIMEOUT
 
     def _http(self, method, path, body=None, *, token=None):
@@ -279,7 +276,7 @@ class Controller:
         req = urllib.request.Request("http://%s/xled/v1/%s" % (self.ip, path), data=data, method=method)
         if data is not None:
             req.add_header("Content-Type", "application/json")
-        # Public requests (including the wizard's gestalt) never need an old session.
+        # Public requests, including the Setup Wizard gestalt request, use no session.
         if token:
             req.add_header("X-Auth-Token", token)
         if self.gen1 and self._last_http is not None:
@@ -367,15 +364,15 @@ class Controller:
              (self.name, self.ip, "empty body" if empty_verify else "JSON"), detail=True)
 
     def call(self, method, path, body=None, fresh=False, probe=False, test_pro=False):
-        """One request, logging in first if needed and once more if the session has expired.
-
-        A device that did not answer last time (unplugged, out of range) is not asked again from here: the call
-        fails at once, so the devices that are there carry on and nobody waits. health() tries it again in the
-        background (probe=True) and clears the flag as soon as it answers."""
+        """Send one controller request.
+        Sign in if necessary. If the session expired, sign in one more time.
+        Fail immediately if the controller did not answer its last request.
+        health() uses probe=True to try again in the background. A reply clears the offline flag.
+        """
         if self.down and not probe:
             raise ControllerError("%s is not answering" % self.name)
         with self.lock:
-            if self.down and not probe:                 # someone else found out while this call was waiting its turn
+            if self.down and not probe:                 # A concurrent request updated the connection state.
                 raise ControllerError("%s is not answering" % self.name)
             self.wait = RETRY_TIMEOUT if probe else TIMEOUT
             began = time.monotonic()
@@ -405,7 +402,7 @@ class Controller:
                                                                  logbook.safe(reply, 300)), detail=True)
                 return reply
             except ControllerError:
-                self.down = False                       # it answered, even if it said no (noted in _http)
+                self.down = False                       # The controller replied with a refusal. _http logged the failure.
                 raise
             except urllib.error.HTTPError as e:
                 self.down = False
@@ -415,15 +412,15 @@ class Controller:
                 if e.code == 404 and path == "led/layout/full":
                     raise LayoutUnavailable("%s has no stored map (HTTP 404)" % self.name) from e
                 raise ControllerError("%s refused %s (HTTP %d)" % (self.name, path, e.code))
-            except Exception as e:      # unreachable, timed out, bad reply
+            except Exception as e:      # Unreachable device, timeout, or invalid reply.
                 self.token = self._token_at = self._status_cache = None
-                if not self.down:       # said once, not every time it is tried again
+                if not self.down:       # Log the first failure only.
                     note("%s (%s) has stopped answering: %s %s failed after %d ms with %s: %s" % (
                         self.name, self.ip, method, path, (time.monotonic() - began) * 1000, e.__class__.__name__, e))
                 self.down = True
                 raise ControllerError("%s is not answering" % self.name)
 
-    # ----- what the rest of the engine asks of a device. A Hue area (HueArea, below) answers the same questions. -----
+    # Device interface for the scene engine and HueArea.
     kind = "twinkly"
 
     def ready(self):
@@ -431,15 +428,15 @@ class Controller:
         return bool(self.token)
 
     def go_live(self):
-        """Puts it in the mode where it shows the frames it is sent."""
+        """Set live mode so that the controller displays the frames that it receives."""
         if self.rt_version == 1 and self.leds > 255:
             raise ControllerError("%s has more than the 255 LEDs supported by UDP v1." % self.name)
         recent = self.gen1 and self.token and self._token_at is not None and time.monotonic() - self._token_at < 600
         self.call("POST", "led/mode", {"mode": "rt"}, fresh=not recent)
 
     def send(self, sock, block):
-        """One frame: its LEDs' bytes, cut into the pieces the device takes."""
-        signed_in = self.token                      # read once: a sign-in going on elsewhere may clear it
+        """Send one LED frame in the packet sizes that the controller accepts."""
+        signed_in = self.token                      # Read the token once. A concurrent sign-in can clear it.
         if not signed_in or not block:
             return "skipped"
         token = base64.b64decode(signed_in)[:8]
@@ -455,14 +452,14 @@ class Controller:
                 for frag, off in enumerate(range(0, len(block), 900)):
                     sock.sendto(b"\x03" + token + b"\x00\x00" + bytes([frag]) + block[off:off + 900], (self.ip, 7777))
         except OSError:
-            return "error"                          # a partial frame doesn't count, even if earlier fragments went out
+            return "error"                          # Count only complete frames.
         return "sent"
 
     def mode(self):
-        """What it is doing: "rt" (showing the live feed), "movie" (its own effect), "off"..."""
+        """Return the controller mode, such as "rt" for live playback or "movie" for a stored effect."""
         return self.call("GET", "led/mode").get("mode")
 
-    live_mode = mode                                # asked now and then while streaming: anything but "rt" ends the feed
+    live_mode = mode                                # Poll during streaming. Stop the stream when the controller leaves "rt" mode.
 
     def set_mode(self, mode):
         self.call("POST", "led/mode", {"mode": mode})
@@ -478,7 +475,7 @@ class Controller:
         self.call("POST", "led/out/brightness", {"mode": "enabled", "type": "A", "value": value})
 
     def status(self, lead):
-        """Its mode and the effects stored on it; the leader of a group also says how bright the group is."""
+        """Return the mode and stored effects. A group leader also gives the group brightness."""
         if not self.gen1:
             return self._read_status(lead)
         # Coalesce simultaneous polls. A flash must not wait for HTTP, even on a cold cache.
@@ -504,8 +501,8 @@ class Controller:
 
     def _read_status(self, lead):
         info = {"mode": self.call("GET", "led/mode"), "movies": []}
-        # Not every model of controller keeps effects of its own or reports a brightness. One that answers but
-        # refuses either question is still a working device; only one that has stopped answering is a problem.
+        # Some controllers do not support stored effect or brightness requests.
+        # An error reply still confirms that the device is available.
         if not self.gen1:
             try:
                 info["movies"] = self.call("GET", "movies").get("movies", [])
@@ -521,11 +518,11 @@ class Controller:
         return info
 
     def probe(self):
-        """Tries a device that stopped answering. Raises if it is still away."""
+        """Send a request to an offline device. Raise an error if it does not reply."""
         self.call("GET", "led/mode", probe=True)
 
     def check(self):
-        """Asked now and then while nothing plays: is it still there? One that is not gets marked as away."""
+        """Check the connection during idle periods. Mark the device offline if it gives no reply."""
         if self.gen1 and (self._flashing() or (self._last_http is not None and time.monotonic() - self._last_http < 10)):
             return
         self.call("GET", "gestalt")
@@ -544,7 +541,7 @@ class Controller:
         self.call("POST", "led/mode", {"mode": "movie"})
 
     def describe(self):
-        """A line for the problem report: what the device says it is, asked just now."""
+        """Query the current device information for the problem report."""
         if self.down:
             return "NOT answering"
         try:
@@ -558,10 +555,10 @@ class Controller:
                                                            "bytes_per_led", "frame_rate", "movie_capacity")))
 
 
-# ---------- Hue: an entertainment area on a bridge, as one device ----------
-# Its address is "<the bridge's address>#<the area's id>", so two areas on one bridge are two devices. Each channel
-# of the area (a bulb, or one stretch of a strip that shows several colors) is one light. The keys the bridge
-# gave are kept by server.py for the whole server (SCENE["hue_keys"]), never in a scene's own files.
+# Hue entertainment area
+# The address format is "<bridge address>#<area ID>". Each area is a separate device.
+# One bulb or one independently controlled strip section is one channel.
+# server.py stores and shares the bridge keys through SCENE["hue_keys"].
 
 def is_hue(address):
     return isinstance(address, str) and "#" in address
@@ -574,14 +571,14 @@ class HueArea:
         self.name, self.ip, self.leds, self.bytes_per_led = name, address, leds, 3
         self.bridge_ip, self.area = address.split("#", 1)
         self.channels = [int(c) for c in channels] if channels else list(range(leds))
-        self.token = None                           # (a sign-in is a thing of the other kind of device)
+        self.token = None                           # Hue uses bridge keys.
         self.lock = threading.Lock()
         self.down = False
         self.stream = None
-        self.broken = None                          # a stream that stopped working; its lights are still to be put back
-        self.released = False                       # another app now owns this area
-        self.left = None                            # first failed handback, never extended on a retry
-        self.level = None                           # brightness, 0 to 1; read from this scene's memory when first needed
+        self.broken = None                          # A failed stream has a pending settings restore.
+        self.released = False                       # Another application controls the area.
+        self.left = None                            # Time of the first restore failure. Retries keep this time.
+        self.level = None                           # Brightness from 0 to 1. Read the saved value on first use.
 
     def _bridge(self):
         keys = SCENE["hue_keys"](self.bridge_ip)    # noqa: F821
@@ -590,17 +587,16 @@ class HueArea:
         return hue.Bridge(self.bridge_ip, keys["key"], keys["client_key"])
 
     def _kept(self):
-        """Where the lights' own settings are kept while a stream runs, in case the server stops without putting them back."""
+        """Return the path to the settings snapshot for recovery after an interrupted stream."""
         return os.path.join(DATA, "hue-before-%s.json" % re.sub(r"[^A-Za-z0-9-]", "", self.area)[:40])
 
-    # What is kept there: {"lights": {light id: its settings}}. When some lights could not be put back at the end
-    # of a stream, only those stay in it, with "left": the moment they were left. They are put back at the end of
-    # the next stream, unless that is more than KEPT_FOR later: by then their owner will have set them some other
-    # way, and old settings must not come back from nowhere.
+    # Store the settings in {"lights": {light ID: settings}}.
+    # After a partial restore, keep settings only for failed lights.
+    # Set "left" to the time of failure. Restore these lights after the next stream within KEPT_FOR.
     KEPT_FOR = 12 * 3600
 
     def _read_kept(self):
-        """The lights' settings kept from an earlier stream that never put them back, or None."""
+        """Read the settings snapshot from an interrupted stream, or return None."""
         self.left = None
         try:
             with open(self._kept(), encoding="utf-8") as f:
@@ -609,7 +605,7 @@ class HueArea:
             return None
         if not isinstance(kept, dict):
             return None
-        if "lights" not in kept:                    # as written by earlier versions: the settings alone
+        if "lights" not in kept:                    # Earlier versions stored the settings without metadata.
             return kept
         lights, left = kept.get("lights"), kept.get("left")
         if not isinstance(lights, dict):
@@ -640,7 +636,7 @@ class HueArea:
             pass
 
     def _put_back_done(self, before, failed):
-        """After the lights were put back: nothing more to remember, or only the ones that could not be."""
+        """After restoration, keep only the settings for lights that could not be restored."""
         if failed:
             note("%s: %d of its lights could not be put back as they were" % (self.name, len(failed)))
             if self.left is None:
@@ -651,7 +647,7 @@ class HueArea:
 
     @staticmethod
     def _drop(stream):
-        """Closes what is left of a stream that no longer works, without a word to the bridge."""
+        """Close the local stream without a request to the bridge."""
         try:
             if stream is not None and stream.link is not None:
                 stream.link.close()
@@ -672,7 +668,7 @@ class HueArea:
             noted_now = False
             try:
                 bridge = self._bridge()
-                kept = self._read_kept()            # an earlier stream never put these back: they are still theirs
+                kept = self._read_kept()            # An earlier stream did not restore these settings.
                 before = bridge.light_states(self.area)
                 if kept:
                     before.update({k: v for k, v in kept.items() if k in before})
@@ -680,7 +676,7 @@ class HueArea:
                     noted_now = True
                     self._write_kept(before)
                 self.stream = hue.Stream(bridge, self.area, before)
-                if kept:                            # a refused start must not extend or expand a pending recovery
+                if kept:                            # A refused start keeps the pending recovery time and list of lights.
                     self._write_kept(before, self.left)
                 if self.down:
                     note("%s (%s) is answering again" % (self.name, self.bridge_ip))
@@ -689,7 +685,7 @@ class HueArea:
                 self._taken_over()
                 raise ControllerError("%s: %s" % (self.name, e)) from e
             except hue.HueError as e:
-                if noted_now:                       # the stream never started, so there is nothing to put back
+                if noted_now:                       # No settings restore is necessary if the stream failed to start.
                     self._forget_kept()
                 if not self.down:
                     note("%s (%s) could not start: %s" % (self.name, self.bridge_ip, e))
@@ -705,9 +701,9 @@ class HueArea:
         k = self.level
         try:
             stream.send([(ch, int(block[i * 3] * k), int(block[i * 3 + 1] * k), int(block[i * 3 + 2] * k)) for i, ch in enumerate(self.channels)])
-        except Exception as e:                      # the connection has gone: health() opens it again
+        except Exception as e:                      # health() reconnects after a link failure.
             with self.lock:
-                if self.stream is stream:           # a deliberate handover can also close the link
+                if self.stream is stream:           # A transfer of control can also close the link.
                     note("%s (%s): the stream broke (%s)" % (self.name, self.bridge_ip, e.__class__.__name__))
                     self.broken, self.stream = stream, None
                     self.down = True
@@ -715,10 +711,12 @@ class HueArea:
         return "sent"
 
     def mode(self):
-        return "rt" if self.stream is not None else "off"      # not streaming means the lights are their owner's again
+        return "rt" if self.stream is not None else "off"      # The user controls the lights after streaming stops.
 
     def live_mode(self):
-        """While streaming: is the area still this program's? Another app, or its owner, may have taken it back."""
+        """Check whether LED Studio still controls the area during streaming.
+        Another application or the user can take control of the area.
+        """
         stream = self.stream
         try:
             return "rt" if stream is not None and stream.ours() else "movie"
@@ -730,7 +728,9 @@ class HueArea:
             self.end_live()
 
     def _taken_over(self):
-        """Call with the lock held. Never stop the new owner's stream or restore our old settings."""
+        """Hold the lock when you call this method.
+        Keep the new owner's stream and light settings.
+        """
         stream = self.stream or self.broken
         self.released, self.down = True, False
         self.stream = self.broken = None
@@ -739,7 +739,9 @@ class HueArea:
         note("%s is being used by another app; leaving it to its owner" % self.name)
 
     def check_stream(self):
-        """Can the follower keep streaming or reconnect? Only a confirmed takeover cancels recovery."""
+        """Check whether the follower can continue the stream or reconnect.
+        Cancel recovery only if another application took control.
+        """
         stream = self.stream or self.broken
         if stream is None:
             return not self.released
@@ -756,13 +758,15 @@ class HueArea:
             return owner != "unknown"
 
     def let_go(self):
-        """Drops a stream that no longer works, so that go_live() opens a new one. Its lights are still to be put back."""
+        """Close a failed stream so that go_live() can open a new stream.
+        Keep the settings snapshot for subsequent restoration.
+        """
         with self.lock:
             if self.stream is not None:
                 self.broken, self.stream = self.stream, None
 
     def end_live(self):
-        """Ends the stream and puts every light back as it was before it started."""
+        """Stop the stream. Restore the light settings from before streaming."""
         with self.lock:
             if self.released:
                 return
@@ -774,8 +778,7 @@ class HueArea:
                     before = dict(stream.before)
                     self._put_back_done(before, stream.close())
                     return
-                # No stream now, but one broke earlier and could not be opened again: its lights are still
-                # showing the last colors they were sent.
+                # If a failed stream could not reconnect, its lights can still show the last frame.
                 before = self._read_kept()
                 if before:
                     self._put_back_done(before, hue.release(self._bridge(), self.area, before))
@@ -785,7 +788,9 @@ class HueArea:
                 note("%s: the stream did not close cleanly (%s: %s)" % (self.name, e.__class__.__name__, e))
 
     def put_back_after_a_crash(self):
-        """If the server stopped while streaming, the lights are still showing the last colors: put them back."""
+        """Restore light settings after a server failure during streaming.
+        The lights can still show the last colors from the stream.
+        """
         before = self._read_kept()
         if not before:
             return
@@ -811,11 +816,11 @@ class HueArea:
     def probe(self):
         if hue.bridge_info(self.bridge_ip) is None:
             raise ControllerError("%s is not answering" % self.name)
-        self.let_go()                               # whatever stream there was has long been dropped by the bridge
+        self.let_go()                               # The bridge already closed the old stream.
         self.down = False
 
     def check(self):
-        """Asked now and then while nothing plays: is its bridge still there?"""
+        """Check the bridge connection during idle periods."""
         if hue.bridge_info(self.bridge_ip) is None:
             if not self.down:
                 note("%s: its bridge (%s) has stopped answering" % (self.name, self.bridge_ip))
@@ -839,41 +844,41 @@ class HueArea:
             info["name"], info["model"], len(area["channels"]), "being streamed to" if area["active"] else "idle", self.channels)
 
 
-# ---------- Govee: one light on the home network, as one device ----------
-# A light takes a color for each of a number of sections along its length and shades between them. It does not
-# say how many sections it has, so that number is chosen when it is set up. It is laid out straight; its real shape is given in the Scene Builder.
-# When the feed stops the light goes back by itself to whatever it was showing in its own app.
+# Govee devices
+# A light displays one color per section and can interpolate between sections.
+# Select its section count during setup. The default layout is straight.
+# Use the Scene Builder to set its actual shape.
+# When streaming stops, the light resumes the Govee Home display.
 
 class GoveeLight:
     kind = "govee"
-    GAP = 0.045                                     # the least time between frames: these lights take about twenty a second
-    # "Frame-by-frame mode on" is said once, when the light is taken into the feed. Saying it again while frames are
-    # flowing makes the light blink off and on (seen on a real H7076, December 2026), and is not needed: the light
-    # stays in the mode for as long as frames keep coming. A light that has left the mode all the same (its owner
-    # picked something in the Govee app) says so when asked, which is what live_mode() is for.
+    GAP = 0.045                                     # Minimum interval between frames. These devices accept approximately 20 frames per second.
+    # Enable frame-by-frame mode when the light joins the stream.
+    # A repeated mode request can cause a flash during playback, as a H7076 test in December 2026 showed.
+    # The light stays in this mode while it receives frames.
+    # live_mode() checks if the user changed the mode in Govee Home.
 
     def __init__(self, name, ip, leds, sku=""):
         self.name, self.ip, self.leds, self.bytes_per_led = name, ip, leds, 3
         self.sku = sku
-        # How many colors it is sent in a frame. More than `leds` for a strip that has been cut short: the light
-        # still spreads a frame over all the sections it was made with, so the ones that are gone are sent dark.
-        # Fewer than `leds` for a light mapped LED by LED (a net of 160) that takes fewer colors in a frame: the
-        # light spreads each color over an even run of its LEDs, so each is sent the average of its run.
+        # Number of colors in each output frame.
+        # A cut strip still expects all original sections. Send black for the missing sections.
+        # Some lights have fewer input colors than mapped LEDs. Send the average of each LED range.
         self.frame = leds
-        self.runs = None                            # [(first, past the last)] LED of each color, when fewer
+        self.runs = None                            # LED range (first, exclusive end) for each color.
         self.blend = None
-        self.token = None                           # (a sign-in is a thing of another kind of device)
+        self.token = None                           # Govee LAN Control uses no session.
         self.lock = threading.Lock()
         self.down = False
         self.live = False
-        self.released = False  # Govee Home took this light out of the current feed
+        self.released = False  # Govee Home took control during the active stream.
         self.was_on = True
-        self.restore_off = False  # power can have changed even when entering live mode failed
+        self.restore_off = False  # Power can change even if live mode fails.
         self.sent = 0.0
-        self.level = None                           # brightness, 0 to 1; read from this scene's memory when first needed
+        self.level = None                           # Brightness from 0 to 1. Read the saved value on first use.
         self.dimmer = (None, None)
-        self.gap = None                             # the least time between frames for this model; looked up when first fed
-        self.missed = 0                             # status questions in a row that went unanswered while being fed
+        self.gap = None                             # Minimum frame interval for this model. Read it on first use.
+        self.missed = 0                             # Number of consecutive unanswered status requests during streaming.
 
     def ready(self):
         return self.live
@@ -886,14 +891,13 @@ class GoveeLight:
                     before = govee.how_set(self.ip)
                     if before is None:
                         raise govee.GoveeError("it is not answering. Check it is switched on, and that LAN Control is on for it in the Govee Home app.")
-                    # Was it off? Then it goes off again afterwards. That is kept on file too, so that it is still
-                    # known if the server stops without handing the light back.
+                    # Save the off state before playback so the server can restore it after interruption.
                     left_on = self._kept_off()
                     self.was_on = before["on"] and not left_on and not self.restore_off
                     if not self.was_on:
                         self._keep_off(True)
-                    # Switched on whatever it says: a light can say "on" and be dark (seen on a real one), and
-                    # telling a light that is on to switch on changes nothing.
+                    # Send the on command even if the light reports "on". A real device reported "on" while dark.
+                    # The command does not change a light that is already on.
                     govee.command(self.ip, "turn", {"value": 1})
                     self.restore_off = not self.was_on
                     time.sleep(0.3)
@@ -914,7 +918,7 @@ class GoveeLight:
         if not self.live:
             return "skipped"
         now = time.monotonic()
-        if self.gap is None:                        # some models cannot take frames as fast as others
+        if self.gap is None:                        # Some models need a longer frame interval.
             self.gap = (GOVEE_KNOWN.get(self.sku) or {}).get("gap", self.GAP)
         if now - self.sent < self.gap:
             return "limited"
@@ -929,7 +933,7 @@ class GoveeLight:
             block = bytes(block) + bytes(3 * (self.frame - self.leds))
         elif self.frame < self.leds:
             block = self.squeezed(block)
-        if self.blend is None:                          # some kinds want their colors as they are, not shaded into each other
+        if self.blend is None:                          # Some models need section colors without interpolation.
             self.blend = catalog.fact("govee", self.sku, "blend") is not False
         try:
             # Shading between adjacent sections would bleed into a section that must stay dark.
@@ -940,7 +944,9 @@ class GoveeLight:
         return "sent"
 
     def squeezed(self, block):
-        """A frame of `leds` colors made `frame` colors: each the average of the run of LEDs the light gives it."""
+        """Convert a frame of leds colors to frame colors.
+        Use the average of the LEDs that belong to each section.
+        """
         if self.runs is None or len(self.runs) != self.frame:
             self.runs = [(j * self.leds // self.frame, (j + 1) * self.leds // self.frame) for j in range(self.frame)]
         raw, out = bytes(block), bytearray(3 * self.frame)
@@ -951,16 +957,18 @@ class GoveeLight:
         return bytes(out)
 
     def mode(self):
-        return "rt" if self.live else "off"         # not being fed means the light is its owner's again
+        return "rt" if self.live else "off"         # The user controls the light when streaming ends.
 
     def live_mode(self):
-        """While feeding it: is the light still in the frame-by-frame mode? Its owner may have picked something
-        in the Govee app. A light that does not answer this question is taken to be, as long as it answers at all."""
+        """Check whether the light remains in frame-by-frame mode.
+        The user can change the mode in Govee Home.
+        If the status request succeeds without a mode value, treat the light as in live mode.
+        """
         try:
             state = govee.live_state(self.ip)
             if state is None and govee.how_set(self.ip) is None:
-                # A light that is busy showing frames can let a question go by. Only several misses in a row
-                # (about half a minute) mean it has really gone.
+                # A light can miss a status request during playback.
+                # Treat several consecutive misses, over approximately 30 seconds, as a lost connection.
                 self.missed += 1
                 if self.missed < 3:
                     return "rt"
@@ -974,8 +982,7 @@ class GoveeLight:
         return "movie" if state is False else "rt"
 
     def taken_over(self):
-        # Govee Home picked a new state. Cleanup and crash recovery must not
-        # restore the power state from before this show over that choice.
+        # Govee Home changed the state. Keep the new power state during cleanup and crash recovery.
         with self.lock:
             self._taken_over()
 
@@ -987,8 +994,8 @@ class GoveeLight:
         self._keep_off(False)
 
     def _already_released(self):
-        # Ask before our own release, which would make both cases look the same.
-        # Models that never report live status keep the usual handback.
+        # Check live mode before releasing control. The release would make the two states look the same.
+        # Use normal restoration for models without live-mode status.
         try:
             if govee.live_state(self.ip, 0.8) is False:
                 self._taken_over()
@@ -1002,7 +1009,7 @@ class GoveeLight:
             self.end_live()
 
     def end_live(self):
-        """Hands the light back: out of the frame-by-frame mode, and off again if it was off before."""
+        """End frame-by-frame mode. Set the light to off if it was off before streaming."""
         with self.lock:
             if not self.live:
                 self._restore_power()
@@ -1012,8 +1019,8 @@ class GoveeLight:
             self.live = False
             self.missed = 0
             try:
-                # A light still busy with the last frames can miss this, so it is said until the light agrees
-                # (or, for a model that does not say, a few times).
+                # The last frames can delay the light's reply.
+                # Repeat the command until the light confirms it, or a few times for a model without status.
                 for attempt in range(4):
                     time.sleep(0.25)
                     govee.live(self.ip, False)
@@ -1035,12 +1042,13 @@ class GoveeLight:
             self._keep_off(False)
 
     def _kept(self):
-        """Where it is noted that this light was off before the feed switched it on."""
+        """Return the path to the record of the light's power state before streaming."""
         return os.path.join(DATA, "govee-was-off-%s.json" % re.sub(r"[^0-9A-Za-z]", "-", self.ip)[:40])
 
     def _kept_off(self):
-        """True if a feed switched this light on and the server then stopped without handing it back. Only for
-        half a day: after that its owner will have set it as they want it."""
+        """Return True if a stream started the light and the server stopped before restoration.
+        Use the record for a maximum of 12 hours.
+        """
         try:
             return 0 <= time.time() - os.path.getmtime(self._kept()) <= 12 * 3600
         except OSError:
@@ -1057,7 +1065,7 @@ class GoveeLight:
             pass
 
     def put_back_after_a_crash(self):
-        """If the server stopped while feeding a light that had been off, the light is still on: off it goes again."""
+        """Set the light to off after an interrupted stream if it was off before streaming."""
         if not self._kept_off():
             self._keep_off(False)
             return
@@ -1091,11 +1099,11 @@ class GoveeLight:
             answered = False
         if not answered:
             raise ControllerError("%s is not answering" % self.name)
-        self.live = False                           # it has been away: it will have dropped out of the mode
+        self.live = False                           # An offline light can leave frame-by-frame mode.
         self.down = False
 
     def check(self):
-        """Asked now and then while nothing plays: is it still there?"""
+        """Check the light connection during idle periods."""
         try:
             answered = govee.how_set(self.ip) is not None
         except govee.GoveeError:
@@ -1122,15 +1130,13 @@ class GoveeLight:
             self.sku or "light", "on" if how["on"] else "off", how["brightness"], {True: "on", False: "off", None: "it does not say"}[mode])
 
 
-# How far apart the lights of a string or strip are, in centimetres: the Scene Builder needs it to draw a string at
-# its real length and to bend it without stretching it. It comes from the model info database (catalog.json) for the
-# kinds that are in it; for the rest it is asked in the Setup Wizard and kept with the device ("spacing" in
-# config.json).
+# The Scene Builder uses LED spacing in centimeters to keep the physical string length during bends.
+# Read it from catalog.json or from the "spacing" value in config.json that the Setup Wizard saves.
 SPACING_RANGE = (0.2, 200.0)
 
 
 def tidy_spacing(value):
-    """A distance between lights in centimetres, or None if it is not a sensible one."""
+    """Return the LED spacing in centimeters, or None if the value is invalid."""
     try:
         cm = float(value)
     except (TypeError, ValueError, OverflowError):
@@ -1139,7 +1145,7 @@ def tidy_spacing(value):
 
 
 def selectable_count(c):
-    """Independently addressable colors, excluding any padding for a cut strip."""
+    """Count the independently addressable colors. Omit padding for a cut strip."""
     return min(c.leds, getattr(c, "frame", 0) or c.leds)
 
 
@@ -1181,7 +1187,7 @@ def member_binding(c):
 
 
 def member_key(c):
-    """Opaque device and addressing signature shared by the saved maps and drawing editor."""
+    """Return the device and address signature for saved maps and the drawing editor."""
     bits = [member_binding(c), c.kind, c.leds, c.bytes_per_led, getattr(c, "frame", None),
             getattr(c, "channels", None), getattr(c, "sku", None)]
     return hashlib.sha256(json.dumps(bits).encode()).hexdigest()[:32]
@@ -1191,7 +1197,7 @@ TWINKLY_RATES = (9, 12, 15, 20, 25, 30, 40)
 
 
 def playback_fps(c):
-    """The live output rate belongs to this device, independently of its stored movies."""
+    """Return the live output rate of the device. It is independent of stored movies."""
     if c.kind == "twinkly":
         return getattr(c, "playback_fps", None) or 20
     return None
@@ -1257,11 +1263,11 @@ def hardware_key(c):
 
 
 def make_controller(entry):
-    """The device a line of the controllers file describes."""
+    """Create the controller from one entry in the controller configuration."""
     if entry.get("kind") == "govee":
         device = GoveeLight(str(entry["name"]), str(entry["ip"]), int(entry.get("leds", 0)), str(entry.get("sku") or ""))
         sent = int(entry.get("frame") or 0)
-        # fewer than its LEDs: a light mapped LED by LED that takes fewer colors; more: a strip cut short
+        # A cut strip takes more colors than its LED count. Some LED maps use fewer input colors.
         device.frame = sent if 0 < sent < device.leds else max(device.leds, min(255, sent))
     elif is_hue(str(entry["ip"])):
         device = HueArea(str(entry["name"]), str(entry["ip"]), int(entry.get("leds", 0)), entry.get("channels"))
@@ -1273,8 +1279,8 @@ def make_controller(entry):
         device.playback_fps = fps if type(fps) is int and fps in TWINKLY_RATES else None
         protocol = entry.get("rt_version")
         device.rt_version = protocol if type(protocol) is int and protocol in (1, 2) else (2 if device.gen1 else 3)
-    device.spacing = tidy_spacing(entry.get("spacing")) or 0        # the distance between its lights, where it was told
-    device.uid = str(entry.get("uid") or "")[:80]                   # what the device calls itself, wherever on the network it is
+    device.spacing = tidy_spacing(entry.get("spacing")) or 0        # Configured LED spacing.
+    device.uid = str(entry.get("uid") or "")[:80]                   # Device identity independent of IP address.
     device.binding = str(entry.get("binding") or "")
     device.hardware = str(entry.get("hardware") or "")
     set_excluded(device, led_ranges(entry.get("excluded"), selectable_count(device)))
@@ -1282,7 +1288,7 @@ def make_controller(entry):
 
 
 def controllers_in(config):
-    """The controllers a config file lists. An entry that makes no sense is left out, not allowed to stop the server."""
+    """Create the controllers from the configuration file. Omit invalid entries."""
     out = []
     listed = config.get("controllers")
     for c in listed if isinstance(listed, list) else []:
@@ -1294,17 +1300,19 @@ def controllers_in(config):
 
 
 CONTROLLERS = controllers_in(CONFIG)
-FRAME_SIZES = [c.leds * c.bytes_per_led for c in CONTROLLERS]      # the group's leader comes first
-ACTION = threading.Lock()                 # one change at a time, even if two phones tap together
+FRAME_SIZES = [c.leds * c.bytes_per_led for c in CONTROLLERS]      # The group leader is first.
+ACTION = threading.Lock()                 # Apply one action at a time across simultaneous requests.
 POOL = ThreadPoolExecutor(max_workers=8)
 
-# ---------- ways of changing from one design to the next ----------
+# Design transitions
 TRANSITIONS = ["fade", "rise", "fall", "spin", "spiral", "sparkle", "random"]
 
 
 def transition_queues():
-    """For each kind of wipe: every LED's place in the queue (0 changes first, 1 last), one list per controller.
-    Worked out from the tree's layout; without it only the plain fade is available."""
+    """Calculate the LED order for each wipe from the layout.
+    Return one list per controller. A value of 0 changes first and a value of 1 changes last.
+    Only a standard fade is available without a layout.
+    """
     try:
         with open(LAYOUT, encoding="utf-8") as f:
             layout = json.load(f)
@@ -1338,8 +1346,9 @@ QUEUES = transition_queues()
 
 
 def wipe(old, new, queue, part, per, sparkle):
-    """Blends two designs LED by LED: each LED changes when the wipe reaches its place in the queue, with a
-    bright edge where the change is happening."""
+    """Blend two designs with a wipe. Change each LED at its position in the wipe order.
+    Add a bright edge at the transition.
+    """
     soft = 0.14 if sparkle else 0.22
     edge = part * (1 + soft)
     glow = 120 if sparkle else 45
@@ -1361,7 +1370,7 @@ def wipe(old, new, queue, part, per, sparkle):
 
 
 def on_all(fn, controllers=None):
-    """Runs fn(controller) on several controllers at once; returns (results, list of error messages)."""
+    """Call fn(controller) on the controllers in parallel. Return the results and error messages."""
     controllers = CONTROLLERS if controllers is None else controllers
     futures = [(c, POOL.submit(fn, c)) for c in controllers]
     results, errors = {}, []
@@ -1373,20 +1382,20 @@ def on_all(fn, controllers=None):
     return results, errors
 
 
-# ---------- what the tree is made of, and finding the ends of its strings ----------
-ENDS_ID = "ENDS"            # not a design id, so it can never be mistaken for one in the library
-PREVIEW_ID = "PREVIEW"      # what LED Studio is trying out on the tree; held in memory, never in the library
+# Controllers and strand ends
+ENDS_ID = "ENDS"            # This reserved ID cannot match a library design.
+PREVIEW_ID = "PREVIEW"      # Studio preview frames in memory.
 PREVIEW = {"design": None, "beat": 0.0, "since": 0.0, "session": "", "cancelled": []}
-END_LEDS = 3                # how many lights to light at the far end of each strand
-# name, the color as the page shows it, and the values sent to the lights for it
+END_LEDS = 3                # Number of LEDs to light at each strand end.
+# Names, interface colors, and output color values.
 END_COLORS = [("red", "#ff3b30", (255, 0, 0)), ("green", "#30d158", (0, 255, 0)), ("blue", "#3b82ff", (0, 19, 255)),
                ("yellow", "#ffc400", (255, 122, 0)), ("pink", "#ff4fb0", (255, 0, 93)), ("cyan", "#32d7d7", (0, 176, 176))]
 
 
 def tree_devices():
-    """Each controller: what it is and how its string is split into strands (from the tree's layout).
-    A controller with two or more strands gets a color for finding its ends; a single piece such as the
-    star does not need one."""
+    """Return controller and strand information from the layout.
+    Assign a color to a controller with two or more strands for the strand-end test.
+    """
     try:
         with open(LAYOUT, encoding="utf-8") as f:
             layout = json.load(f)
@@ -1415,21 +1424,21 @@ TREE = tree_devices()
 
 
 def ends_design():
-    """A still picture: everything dark except the last few lights of each strand, one color per string."""
+    """Make one frame with the last LEDs of each strand on. Use one color for each string."""
     data, starts = bytearray(), []
     for c, d in zip(CONTROLLERS, TREE):
         block = bytearray(c.leds * c.bytes_per_led)
         if d["color"]:
             for first, count in d["strands"]:
                 for j in range(max(first, first + count - END_LEDS), first + count):
-                    o = j * c.bytes_per_led + (1 if c.bytes_per_led == 4 else 0)     # four-color strings take white first
+                    o = j * c.bytes_per_led + (1 if c.bytes_per_led == 4 else 0)     # RGBW strings use white first.
                     block[o:o + 3] = bytes(d["color"][2])
         starts.append(len(data))
         data += block
     return {"id": ENDS_ID, "frames": 1, "fps": 4.0, "data": bytes(data), "starts": starts}
 
 
-# ---------- the library: designs kept here and played by streaming ----------
+# Design library and streaming
 
 def in_room():
     return SCENE.get("in_room", lambda: True)()  # noqa: F821
@@ -1447,7 +1456,7 @@ def room_design(uid, meta=None):
 
 
 def leave_room():
-    # Keep files for a possible return, but stop a room effect already on these lights.
+    # Keep the files for later use. Stop the room effect on this scene.
     with ACTION:
         uid = STREAMER.current
         preview = uid == PREVIEW_ID and (PREVIEW["design"] or {}).get("room")
@@ -1488,19 +1497,20 @@ def library_designs(include_stale=False):
             if not (size == frames * sum(FRAME_SIZES) > 0 and fits_devices(meta)):
                 if not include_stale:
                     continue
-                meta["_needsFrames"] = True    # in memory only, including for legacy files without members
+                meta["_needsFrames"] = True    # Keep only in memory, also for legacy files without members.
             out.append(meta)
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             continue
     return sorted(out, key=lambda m: m.get("name", "").lower())
 
 
-MEMORY_LOCK = threading.RLock()       # several phones can change things at the same moment
+MEMORY_LOCK = threading.RLock()       # Serialize updates from multiple phones.
 
 
 def swap_in(fresh, path):
-    """Puts a freshly written file in place of the old one. On Windows that fails while another request has the
-    old file open to read, so it is tried a few times."""
+    """Replace the old file with the completed new file.
+    On Windows, try again if another request has the old file open.
+    """
     for attempt in range(6):
         try:
             os.replace(fresh, path)
@@ -1512,7 +1522,7 @@ def swap_in(fresh, path):
 
 
 def number(value, default, low, high):
-    """A setting that should be a number, kept within its limits; the default if it is anything else."""
+    """Limit a numeric value to the specified range. For a nonnumeric value, use the default."""
     try:
         return min(high, max(low, float(value)))
     except (TypeError, ValueError):
@@ -1530,7 +1540,7 @@ def remember(**changes):
 
 
 def remember_background(**changes):
-    # A full disk must never prevent playback cleanup or stop the timer thread.
+    # Keep cleanup and the timer thread active after a disk-full error.
     try:
         remember(**changes)
     except OSError:
@@ -1548,7 +1558,9 @@ def recall():
 
 
 class PlaybackClock:
-    """Seconds of animation. Members of a sync group read the same clock, even if one joins late."""
+    """Store playback time in seconds. All sync group members use the same clock.
+    A late member uses the current group time.
+    """
 
     def __init__(self, speed):
         self.anchor = (time.perf_counter(), 0.0, speed)
@@ -1568,7 +1580,9 @@ class PlaybackClock:
 
 
 class OutputTiming:
-    """Check one Twinkly's completed sends. The scene's fastest tick can hide a slow member."""
+    """Check completed frame sends for one Twinkly controller.
+    The fastest scene timer can hide a slow controller.
+    """
 
     def __init__(self, fps, now):
         self.fps = fps
@@ -1581,7 +1595,7 @@ class OutputTiming:
         self.failed = False
 
     def send_error(self, now):
-        # A sustained local socket failure may never yield a pair of successful sends.
+        # A continuous socket failure can prevent two successful sends.
         if self.failing_since is None:
             self.failing_since = now
         self.failed = now - self.failing_since >= 2
@@ -1593,8 +1607,8 @@ class OutputTiming:
         self.gaps += 1
         if gap > 1.25:
             self.late += 1
-        # Discount just the longest delay in each window. One brief stall is
-        # harmless here, but losing a quarter second repeatedly is noticeable.
+        # Exclude only the longest delay in each sample.
+        # One short delay is acceptable. Repeated delays of 0.25 seconds affect playback.
         self.periods += gap
         self.worst_delay = max(self.worst_delay, gap - 1)
         if now - self.since >= 5 - 1e-6:
@@ -1609,7 +1623,9 @@ class OutputTiming:
 
 
 class FeedStats:
-    """Count complete sends separately from scheduler ticks. UDP can't tell us what a light displayed."""
+    """Count completed sends separately from scheduler ticks.
+    UDP does not report which frames the light displays.
+    """
 
     def __init__(self, now, timing=None):
         self.timing = timing if timing is not None else {}
@@ -1679,10 +1695,11 @@ class FeedStats:
 
 
 class Streamer:
-    """Plays library designs by sending their frames to every controller, over and over, until told to stop.
-    Changing design, or moving to the next scene of a playlist, cross-fades instead of cutting."""
+    """Stream library designs to the controllers in a loop until playback stops.
+    Cross-fade between designs and between playlist entries.
+    """
 
-    FADE = 3.0          # seconds one design takes to melt into the next
+    FADE = 3.0          # Cross-fade duration in seconds.
 
     def __init__(self):
         self.thread = None
@@ -1691,21 +1708,21 @@ class Streamer:
         self.current = None
         self.error = None
         self.clock = PlaybackClock(number(recall().get("speed", 1.0), 1.0, 0.25, 2.0))
-        self.request = None         # a design to fade to next
-        self.redrawn = {}           # replacement frames for an effect already playing
-        self.playlist = None        # the scene ids, in order, while a playlist is running
-        self.seconds = 300          # how long each playlist scene plays
+        self.request = None         # Next design for a cross-fade.
+        self.redrawn = {}           # Replacement frames for the active effect.
+        self.playlist = None        # Scene IDs in playlist order.
+        self.seconds = 300          # Duration of each playlist entry.
         self.transition = recall().get("transition", "fade")
         if self.transition not in TRANSITIONS:
             self.transition = "fade"
-        # Lights are taken into the feed, and handed back from it, by one thread at a time: so a feed that is
-        # still handing its lights back can never undo what the next one has just started.
+        # One thread at a time takes and releases control of the lights.
+        # This prevents cleanup of an old stream from changing the next stream.
         self.gate = threading.Lock()
-        self.selection = threading.Lock()    # publish the last choice and the end of a feed together, before handback
-        self.ending = False         # the feed has stopped sending and is handing the lights back
-        self.timing = {}           # current feed only, never saved in the device configuration
-        self.live_errors = {}      # device -> "entry" if never acquired, "restore" if lost during playback
-        self.playing = None         # what remote-state.json says about whether a design was left playing
+        self.selection = threading.Lock()    # Publish the last selection and the end of the stream before release.
+        self.ending = False         # The stream stopped and is releasing the lights.
+        self.timing = {}           # State for the active stream only.
+        self.live_errors = {}      # Per-device state: "entry" for failed entry or "restore" for interrupted playback.
+        self.playing = None         # Saved playback state from remote-state.json.
 
     @property
     def speed(self):
@@ -1739,32 +1756,34 @@ class Streamer:
         with open(os.path.join(LIBRARY, uid + ".bin"), "rb") as f:
             data = f.read()
         frames, starts, at = int(meta["frames"]), [], 0
-        for size in FRAME_SIZES:                # where each controller's frames begin in the file
+        for size in FRAME_SIZES:                # Offset of each controller's frames in the file.
             starts.append(at)
             at += size * frames
         if frames <= 0 or len(data) != at:
             raise ValueError("design does not match these lights")
-        # Until Studio redraws an old file, sample it at the new rate without
-        # changing the speed or duration recorded in the file.
+        # Until Studio renders the old file again, sample it at the new rate with its original speed and duration.
         fps = number(meta["fps"], 12.0, 1.0, 60.0)
         return {"id": uid, "frames": frames, "fps": fps if fps == fps else 12.0, "data": data, "starts": starts,
                 "liveFps": meta.get("liveFps") or render_fps()}
 
     @staticmethod
     def output_rates(design):
-        """The recording has one time base. Each controller has its own send rate."""
+        """Return the output rates of individual controllers.
+        The source recording uses one time base.
+        """
         fps = design["fps"]
         if design["id"] == ENDS_ID or not design.get("liveFps"):
             return [fps] * len(CONTROLLERS)
-        # A 9 fps Twinkly drawing can share a scene with Hue or Govee. Keep their
-        # 12 fps output and interpolate between the recording's frames as usual.
+        # A 9 FPS Twinkly recording can use Hue or Govee in the same scene.
+        # Keep their 12 FPS output and interpolate source frames.
         other_fps = 12 if design["liveFps"] == 9 else min(12, fps)
         return [playback_fps(c) or other_fps for c in CONTROLLERS]
 
     @staticmethod
     def block(design, ci, pos):
-        """One controller's LEDs at a (fractional) position in a design. Blending neighbouring frames keeps
-        slow speeds smooth instead of turning into a slide show."""
+        """Calculate the frame for one controller at a fractional position in the design.
+        Blend adjacent source frames for smooth playback at low speeds.
+        """
         size, frames, base, data = FRAME_SIZES[ci], design["frames"], design["starts"][ci], design["data"]
         first = int(pos) % frames
         mix = int((pos - int(pos)) * 256)
@@ -1788,25 +1807,29 @@ class Streamer:
 
     @staticmethod
     def next_frame(due, now, finished, period):
-        """Stay on the original beat through small wake-up errors. Discard stale frames
-        after a slow send or a stalled PC, leaving space before the next packet."""
+        """Keep the original frame schedule for small timer errors.
+        After a slow send or a scheduler pause, discard frames that are too late.
+        Leave sufficient time before the next packet.
+        """
         target = due + period
         if finished >= target:
             missed = 1 + int((finished - target) / period)
             return max(target + missed * period, finished + period * 0.75), missed
-        # A send can also finish just *before* the deadline. A complete frame
-        # arriving then still needs space before the first packet of the next one.
+        # A send can finish just before a deadline.
+        # Keep an interval between that frame and the first packet of the next frame.
         return max(target, now + period * 0.8, finished + period * 0.5), 0
 
     def alive(self):
         return self.thread is not None and self.thread.is_alive()
 
     def feeding(self):
-        """True while frames are going out and are meant to go on: not once the feed has begun to end."""
+        """Return True if the stream sends frames and has no pending stop."""
         return self.alive() and not self.stop_flag.is_set() and not self.ending
 
     def leader(self):
-        """A Hue area already in use never joined. Its idle mode says nothing about the rest of the feed."""
+        """Use a controller that joined the stream to determine its mode.
+        An idle Hue area that another application controls does not indicate the stream state.
+        """
         first = CONTROLLERS[0]
         if getattr(first, "released", False) is not True:
             return first
@@ -1814,8 +1837,10 @@ class Streamer:
                      and not c.down and self.live_errors.get(c) != "entry" and (c.kind == "twinkly" or c.ready())), None)
 
     def refresh_frames(self, uid):
-        """A rate change does not need to restart the playlist, transition or controller sessions.
-        Called with ACTION held. A newer user selection always takes precedence."""
+        """Change the frame rate while you hold ACTION.
+        Keep the playlist, transition, and controller sessions active.
+        Give a newer user selection priority.
+        """
         if self.current != uid or not self.feeding():
             return False
         try:
@@ -1828,14 +1853,15 @@ class Streamer:
         return True
 
     def _left_playing(self, on):
-        """Notes whether a design is playing, so that after a restart it is known whether to carry on. (A string's
-        controller can be asked what it was doing; a Hue bridge or a Govee light cannot.)"""
+        """Save playback state for restart.
+        A Twinkly controller gives its last mode. A Hue Bridge or Govee light cannot give this information.
+        """
         if self.playing != on:
             self.playing = on
             remember_background(playing=on)
 
     def play(self, uid, playlist=None, seconds=None, save=None, reclaim=True):
-        """Starts streaming a design, or fades to it if something is already streaming."""
+        """Start the design stream. If a stream is active, cross-fade to the new design."""
         if not SCENE.get("alive", True):  # noqa: F821
             return ["Choose a scene again."]
         if uid not in (ENDS_ID, PREVIEW_ID) and not in_room() and room_design(uid):
@@ -1850,7 +1876,7 @@ class Streamer:
             return ["That design is unavailable on these lights. Open LED Studio to redraw it."]
         if save:
             remember(**save)
-        map_give_way()                                  # (the mapping screen had the lights: this has them now)
+        map_give_way()                                  # Transfer control from the camera mapping view to playback.
         with self.selection:
             self.playlist = list(playlist) if playlist else None
             if seconds:
@@ -1866,8 +1892,8 @@ class Streamer:
                 self._left_playing(True)
         if continuing:
             if save and reclaim:
-                # Only a new selection can bring back lights taken over by another app.
-                # Internal transitions, preview updates and automatic playlist advances leave it alone.
+                # Only a new selection can take control after another application takes over.
+                # Transitions, preview updates, and automatic playlist changes keep the current owner.
                 released = [c for c in CONTROLLERS if getattr(c, "released", False) is True]
                 if released:
                     with self.gate:
@@ -1892,9 +1918,10 @@ class Streamer:
         return [self.error] if self.error else []
 
     def stop(self, keep=False, wait=8):
-        """Ends the feed and hands the lights back. keep: the server itself is stopping, so what was playing is
-        still what to carry on with when it starts again."""
-        map_give_way()                                  # (the mapping screen had the lights: they are handed back first)
+        """End live playback and release the lights.
+        Use keep during server shutdown to retain the design for the next start.
+        """
+        map_give_way()                                  # Release the lights from the mapping view first.
         thread = self.thread
         if thread and thread.is_alive():
             self.stop_flag.set()
@@ -1910,7 +1937,8 @@ class Streamer:
         self.playlist = None
 
     def _next_available(self, scenes, current):
-        """A design can disappear mid-playlist. Try each other slot at most once this interval."""
+        """If a playlist design is unavailable, try each other slot a maximum of one time per interval.
+        """
         start = scenes.index(current) + 1 if current in scenes else 0
         for uid in scenes[start:] + scenes[:start]:
             if uid == current:
@@ -1922,15 +1950,15 @@ class Streamer:
         return None
 
     def _join(self, c, initial=False, probe=False):
-        # Keep this result with the feed that requested it. A status poll may
-        # renew a session, but only a successful mode request permits sends again.
+        # Keep the result with the stream that made the request.
+        # A status poll can renew a session. Open frame output only after a successful mode request.
         if c.kind != "twinkly":
             return c.go_live()
         failures = self.live_errors
         with c.lock, c.live_lock:
             try:
-                # A probe can already publish a token. Keep the output shut
-                # through both requests until the controller accepts live mode.
+                # A probe can publish a session token first.
+                # Keep frame output off until the controller accepts live mode.
                 if probe:
                     c.probe()
                 c.go_live()
@@ -1940,8 +1968,7 @@ class Streamer:
             failures.pop(c, None)
 
     def _renew(self, c, stop_flag):
-        # Renewal switches the controller back to live mode. A queued job must
-        # not undo a later stop or run against a replacement feed.
+        # Renewal sets live mode. Cancel the queued renewal after a stop or a stream replacement.
         try:
             with c.lock:
                 if self.stop_flag is stop_flag and self.feeding() and c in CONTROLLERS and c not in self.live_errors:
@@ -1977,7 +2004,7 @@ class Streamer:
                 self._join(c, initial=True)
 
             took = time.perf_counter()
-            with self.gate:                             # an earlier feed may still be handing these lights back
+            with self.gate:                             # Wait for the previous stream to release the lights.
                 joined, errors = on_all(go_live)
             note("Taking the lights into the feed took %d ms; in it: %s; not in it: %s" % (
                 (time.perf_counter() - took) * 1000, ", ".join(c.name for c in joined) or "none", "; ".join(errors) or "none"), detail=True)
@@ -1997,7 +2024,7 @@ class Streamer:
             rates = self.output_rates(cur)
             deadlines = [now] * len(rates)
             lead = self.leader()
-            check = None                                # the answer to "is the leader still in live mode?", when it comes
+            check = None                                # Result of the background live-mode request to the leader.
             missed_slot = None
             while not stop_flag.is_set():
                 now = time.perf_counter()
@@ -2011,7 +2038,7 @@ class Streamer:
                 active = [i for i, deadline in enumerate(deadlines) if deadline <= now + 1e-6]
                 fastest = rates.index(max(rates))
                 for ci in active:
-                    if ci == fastest:             # keep feed diagnostics on the fastest output's clock
+                    if ci == fastest:             # Use the fastest controller schedule for stream diagnostics.
                         deadlines[ci] = stats.wake(now, 1.0 / rates[ci], deadlines[ci])
                         if now - stats.since >= 30 - 1e-6:
                             stats.log(now, cur, nxt, rates)
@@ -2023,13 +2050,13 @@ class Streamer:
                 if synced:
                     nxt_origin = clock.origin
                 if nxt is None:
-                    # Is it time to move on? Either someone picked another design, or the playlist scene is up.
+                    # Check for a new selection or the end of a playlist interval.
                     loaded, self.request = self.request, None
                     want = loaded["id"] if loaded else None
                     scenes = self.playlist
                     slot = None
                     if want is None and scenes and len(scenes) > 1 and synced:
-                        # every synced scene works out the playlist's place from the clock, so they all change together
+                        # All members use the shared clock to change playlist entries at the same time.
                         turn = int(time.time() // self.seconds)
                         uid = scenes[turn % len(scenes)]
                         slot = (turn, uid)
@@ -2044,7 +2071,7 @@ class Streamer:
                         else:
                             scene_from = now
                             self.error = "No other playlist effects are available on these lights."
-                    if want and (want != cur["id"] or want == PREVIEW_ID):       # a new preview replaces the one showing
+                    if want and (want != cur["id"] or want == PREVIEW_ID):       # Replace the active preview.
                         try:
                             nxt, fade_from = loaded or self.load(want), now
                             nxt_origin = clock.origin if synced else elapsed
@@ -2053,17 +2080,17 @@ class Streamer:
                             note("Changing from design %s to %s (%d frames at %s a second), by %s" % (cur["id"], want, nxt["frames"], nxt["fps"], self.transition), detail=True)
                             fade_mode = self.transition
                             if fade_mode == "random":
-                                dice = random.Random("%s %d" % (want, time.time() // 10)) if synced else random    # synced scenes roll the same
+                                dice = random.Random("%s %d" % (want, time.time() // 10)) if synced else random    # Use the same playlist order in all synced scenes.
                                 fade_mode = dice.choice(["fade"] + sorted(QUEUES))
                             fade_len = self.FADE if fade_mode in ("fade", "sparkle") or fade_mode not in QUEUES else 3.6
                             if PREVIEW_ID in (want, cur["id"]):
-                                fade_mode, fade_len = "fade", 0.5               # the studio's preview switches at once, no show
+                                fade_mode, fade_len = "fade", 0.5               # Replace a Studio preview immediately.
                         except (OSError, ValueError, TypeError, KeyError) as e:
                             note("Design %s could not be read to change to it (%s: %s)" % (want, e.__class__.__name__, e))
                             if slot:
                                 self.error = "This playlist effect is unavailable. Keeping the previous effect until the next slot."
-                            missed_slot = slot         # synced scenes retry at the next slot, not every frame
-                            scene_from = now            # that design has gone; try the next one after another interval
+                            missed_slot = slot         # Group members retry at the next playlist slot.
+                            scene_from = now            # The design is unavailable. Try the next entry after another interval.
                     elif want:
                         scene_from = now
                 # Replace only a matching recording, leaving any queued selection intact.
@@ -2079,7 +2106,7 @@ class Streamer:
                         if not SCENE["synced"]() and clock is self.clock:    # noqa: F821
                             clock.origin = nxt_origin
                     else:
-                        weight = int(part * part * (3 - 2 * part) * 256)      # ease in and out
+                        weight = int(part * part * (3 - 2 * part) * 256)      # Use a smooth start and end for the transition.
                 requested = self.output_rates(cur)
                 if requested != rates:
                     # Changing even a slower member's rate ends the sample. Never
@@ -2112,8 +2139,8 @@ class Streamer:
                             keep = 256 - weight
                             block = bytes((x * keep + y * weight) >> 8 for x, y in zip(block, other))
                     stats.record(ci, send(c, output_frame(c, block)), rates[ci] if cur.get("liveFps") else None)
-                # If someone picked an effect in the Twinkly app, the leader has left live mode: step aside.
-                # Asked in the background every few seconds, so a slow or missing leader never stalls the feed.
+                # If the leader leaves live mode for the Twinkly app, release control.
+                # Make status requests in the background so a slow leader cannot delay the stream.
                 if check is not None and check.done():
                     try:
                         said = check.result()
@@ -2132,9 +2159,9 @@ class Streamer:
                     # in again, even when there is no session left to send frames with.
                     if lead and failures.get(lead) != "entry" and not lead.down and (lead.ready() or lead.kind == "twinkly"):
                         check = POOL.submit(lambda c=lead: c.live_mode())
-                if now - last_login > 3000:        # sessions last four hours; renew well before that
+                if now - last_login > 3000:        # Sessions last four hours. Renew before expiration.
                     last_login = now
-                    for c in list(CONTROLLERS):     # only Twinkly has a login session to renew
+                    for c in list(CONTROLLERS):     # Only Twinkly uses a session with renewal.
                         if c.kind == "twinkly":
                             POOL.submit(self._renew, c, stop_flag)
                 finished = time.perf_counter()
@@ -2161,15 +2188,15 @@ class Streamer:
 
             def hand_back(c):
                 if failures.get(c) == "entry":
-                    return  # never took control of this device
+                    return  # This stream did not take control of the device.
                 try:
                     c.end_live()
                 except Exception as e:
                     note("%s could not be handed back cleanly (%s: %s)" % (c.name, e.__class__.__name__, e))
             took = time.perf_counter()
             with self.gate:
-                # Lights that were borrowed for the feed go back to their owner, all at once so that one slow
-                # light does not keep the rest waiting. Not if another feed has started since: they are its now.
+                # Release all lights in parallel if a newer stream has not taken control.
+                # A slow device then cannot delay release of the others.
                 if self.thread is me or not self.alive():
                     if takeover is not None and takeover.kind == "govee":
                         takeover.taken_over()
@@ -2183,25 +2210,23 @@ class Streamer:
 STREAMER = Streamer()
 
 
-# ---------- which map a design was drawn for ----------
-# A design on the mobile view is a recording made for the lights' 3D map as it was when the design was drawn. When
-# the map is read again or corrected, every design has to be drawn again or it plays in the wrong places. So each
-# design remembers the map it was drawn for, and LED Studio is told "changed" for any that no longer match: it
-# then redraws them by itself, whenever it is next open, however the map came to change.
+# Design render compatibility
+# A Remote recording uses the 3D map from its render. A map change can make the recording invalid.
+# Each design records its map identifier. Studio receives "changed" for a mismatch and renders it again when it opens.
 
-WHOLE_SCENE = re.compile(br'^var composition = \{.*"room":true', re.M)      # an Effect Wizard effect made for the whole scene
+WHOLE_SCENE = re.compile(br'^var composition = \{.*"room":true', re.M)      # An Effect Wizard effect for the full scene.
 OUTLINE_RENDERER = 4      # Redraw uneven grids and full-length nested effects saved by earlier renderers.
 
 
 def script_bytes(script):
-    # Browser fetch drops the UTF-8 marker. Mobile copies may have passed through universal newlines.
+    # Browser fetch removes the UTF-8 marker. Remote copies can have normalized line endings.
     if script.startswith(b"\xef\xbb\xbf"):
         script = script[3:]
     return script.replace(b"\r\n", b"\n")
 
 
 def needs_render_mark(script):
-    """Only Wizard layers need rebuilding, including a saved effect used as a layer."""
+    """Identify Wizard layers that need a new render, including saved effects in layers."""
     found = re.search(br'^var composition = (\{[^\n]*\});\s*$', script, re.M)
     if not found:
         return False
@@ -2227,9 +2252,9 @@ def needs_render_mark(script):
 
 
 def map_mark(camera=False):
-    """A fingerprint of the inputs to a drawing, including the rate of the shared frames. The height the map is drawn at
-    ("tall") is no part of it, so that choosing another Height does not call for every design to be drawn again
-    (a design is colors for each light; only its small picture depends on the height: see layout_tall)."""
+    """Return a fingerprint of the render inputs, including the shared frame rate.
+    The display height ("tall") changes the preview geometry only. It does not change the frame colors.
+    """
     try:
         with open(LAYOUT, "rb") as f:
             raw = f.read()
@@ -2241,8 +2266,8 @@ def map_mark(camera=False):
         return hashlib.sha1(raw).hexdigest()[:16]
     try:
         layout = json.loads(raw)
-        if isinstance(layout, dict):                        # (written out one way, so that the same map always gives the same mark)
-            for key in ("tall", "from", "read"):            # (nor is where the map came from, or when it was read)
+        if isinstance(layout, dict):                        # Use a stable serialization for the map identifier.
+            for key in ("tall", "from", "read"):            # Omit the map source and date.
                 layout.pop(key, None)
             # Drawing masks depend on which controller owns each range, even on old
             # layouts with identical geometry and no membership information on disk.
@@ -2257,7 +2282,7 @@ def map_mark(camera=False):
 
 
 def legacy_map_marks(here):
-    """Recognize both historical map fingerprints only for a verified controller order."""
+    """Accept the two earlier map fingerprints only if the controller order is correct."""
     try:
         with open(LAYOUT, "rb") as f:
             raw = f.read()
@@ -2281,7 +2306,8 @@ def bind_legacy(meta, marks, here):
 
 
 def adopt_marks():
-    """Bind recordings to the original order before any change of setup or automatic resume."""
+    """Associate recordings with the original controller order before setup changes or automatic playback.
+    """
     try:
         new = map_mark()
         if not new or not os.path.isdir(LIBRARY):
@@ -2308,11 +2334,10 @@ def adopt_marks():
         pass
 
 
-# Designs drawn for an older map are drawn again by whichever pages are open (the mobile view on any phone; LED
-# Studio does its own when it opens). So that two pages do not both draw the same design, a page says which one it
-# is about to draw, and has it to itself for a while; and a design a page could not draw is remembered as such for
-# this map, so that it is not tried over and over (LED Studio still redraws it).
-REDRAW = {"held": {}, "failed": {}}       # design -> (which page, until when);  design -> the map it could not be drawn for
+# A browser page claims an outdated design before it renders the design again.
+# Only one page can hold the claim at a time.
+# Record failed Remote renders for the current map to prevent repeated attempts. Studio can still render them.
+REDRAW = {"held": {}, "failed": {}}       # Claims map designs to page IDs and deadlines. Failures map designs to map identifiers.
 
 
 class MapChanged(Exception):
@@ -2348,8 +2373,10 @@ def design_generation(uid):
 
 
 def redraw_claim(body):
-    """{"id": a design, "by": a page's own mark}: may that page draw the design again now? {"ok": True} if no other
-    page has said so within the last minute and a half. With "failed": True, the page could not draw it."""
+    """Check if the page ID in "by" can render the design in "id" again.
+    Return {"ok": True} if another page has no claim from the last 90 seconds.
+    The page sets "failed" to True if it cannot render the design.
+    """
     uid, who = str(body.get("id") or "").upper(), str(body.get("by") or "")[:40]
     if not DESIGN_ID.match(uid) or not who:
         raise StudioError("Bad request.")
@@ -2393,7 +2420,7 @@ def needs_redraw(meta, here, rate):
 
 
 def loop_seconds(meta, rate):
-    """Preserve the exact loop a user had when changing the number of frames in it."""
+    """Keep the exact loop duration if the number of frames changes."""
     if rate:
         try:
             seconds = int(meta["frames"]) / float(meta["fps"])
@@ -2405,7 +2432,7 @@ def loop_seconds(meta, rate):
 
 
 def scene_mark():
-    """A fingerprint of the whole scene: every scene's map and where the Scene Builder has each of them."""
+    """Return a fingerprint of every scene map and its position in the Scene Builder."""
     return SCENE.get("scene_mark", lambda: "")()                # noqa: F821
 
 
@@ -2413,11 +2440,11 @@ def drawing_rate(room):
     return SCENE.get("room_fps", render_fps)() if room else render_fps()  # noqa: F821
 
 
-DESIGN_LOCK = threading.Lock()        # one design stored at a time
+DESIGN_LOCK = threading.Lock()        # Store one design at a time.
 
 
 def install_design(files, finish=None, archive=None):
-    """Stage the complete generation before changing anything. Restore old files on a failed swap."""
+    """Stage all files for the design before replacement. Restore the old files if replacement fails."""
     changed = []
     backups = {}
     try:
@@ -2464,12 +2491,10 @@ def save_design(uid, query, raw, expected=None, assets=None, room=None, redraw_b
         return "The design is missing its frame rate or frame count."
     if not (0 < fps <= 60) or frames <= 0 or len(raw) != frames * sum(FRAME_SIZES):
         return "The design does not match these lights (expected %d bytes per frame)." % sum(FRAME_SIZES)
-    # (Each file is written beside its place and then put there whole, one design at a time. Two pages may send the
-    # same design at once: a phone drawing designs again for a new map, and LED Studio doing the same. Written
-    # straight into place, the two could be left in pieces of each other, and a design of the wrong length is one
-    # the mobile view no longer lists.)
-    # A partner may leave the group while the phone is drawing. Only lock
-    # membership for the commit, after receiving and converting all frames.
+    # Write each complete file in a staging path before replacement.
+    # Two pages can send the same design at the same time.
+    # A partial replacement can create a design of the wrong length, which the Remote omits.
+    # Lock sync group membership only during the commit, after frame reception and conversion.
     with (SETUP_LOCK if sync is not None else nullcontext()), DESIGN_LOCK, ACTION, SHAPE_LOCK:
         check_map(expected)
         if sync is not None and not SCENE["sync_matches"](sync):  # noqa: F821
@@ -2490,8 +2515,7 @@ def save_design(uid, query, raw, expected=None, assets=None, room=None, redraw_b
                 source = None
             script = next((data for path, data in assets if path.endswith(".js")), None)
             if source is not None and script is not None and script_bytes(source) != script_bytes(script):
-                # The phone only has the old script. Let Studio claim the
-                # new one immediately, and stop the phone retrying it.
+                # The Remote has the old script. Let Studio claim the new version and stop Remote retries.
                 if redraw_by:
                     redraw_claim(dict(id=uid, by=redraw_by, failed=True))
                 raise StudioError("This effect changed. Reload it before saving.")
@@ -2524,7 +2548,7 @@ def save_design(uid, query, raw, expected=None, assets=None, room=None, redraw_b
 
 
 def saved_playlist():
-    """The local snapshot. A named list can change even if all the old effects disappeared."""
+    """Read the local playlist snapshot. A named playlist can change if all old effects are missing."""
     pl = recall().get("playlist") or {}
     have = {m["id"] for m in library_designs()}
     synced = SCENE.get("synced", lambda: False)()    # noqa: F821
@@ -2536,12 +2560,13 @@ def saved_playlist():
             "on": bool(pl.get("on")) and bool(ids or which), "list": which}
 
 
-LIST_ID = re.compile(r"^[a-z0-9]{6,16}$")          # a named playlist's id (server.py keeps the playlists themselves)
+LIST_ID = re.compile(r"^[a-z0-9]{6,16}$")          # Named playlist ID. server.py stores the playlists.
 
 
 def named_playlist(which):
-    """A named playlist as it stands now: {"ids", "seconds"}, or None if there is none of that id. One that follows
-    a category is read afresh each time, so it holds whatever is in the category today."""
+    """Return {"ids", "seconds"} for a named playlist, or None if the ID is unknown.
+    For a category playlist, read the current effects in the category each time.
+    """
     try:
         found = SCENE["playlist"](which) if isinstance(which, str) and LIST_ID.match(which) else None  # noqa: F821
     except OSError:
@@ -2562,7 +2587,7 @@ def playlist_to_resume():
 
 
 def design_name(uid):
-    """The name of a design in this scene's library, or "" if it is not there."""
+    """Return the name of the library design, or an empty string if it is missing."""
     try:
         with open(os.path.join(LIBRARY, uid + ".json"), encoding="utf-8") as f:
             return str(json.load(f).get("name") or "")
@@ -2571,16 +2596,20 @@ def design_name(uid):
 
 
 def now_playing():
-    """What the feed is showing, without asking the lights anything: for LED Studio's Playlists and Sync pages."""
+    """Read the current playback state for the Playlists and Sync pages.
+    Do not send a request to the lights.
+    """
     alive, current = STREAMER.alive(), STREAMER.current
     return {"on": alive, "id": current if alive else None, "name": design_name(current) if alive and current else "",
             "list": saved_playlist()["list"] if alive and STREAMER.playlist else None}
 
 
-# ---------- what the page asks for ----------
+# Remote state and requests
 
 def playing_revision(uid):
-    """The same design can be republished or recolored without changing its id. Check only the one in play."""
+    """Check the revision of the current design.
+    A new publication or color change can keep the same design ID.
+    """
     if not isinstance(uid, str) or not DESIGN_ID.fullmatch(uid):
         return None
     mark = hashlib.sha256()
@@ -2589,13 +2618,13 @@ def playing_revision(uid):
             info = os.stat(os.path.join(LIBRARY, uid.upper() + ext))
             mark.update(str((ext, info.st_mtime_ns, info.st_size, info.st_ino)).encode())
         except OSError:
-            if ext != ".settings":  # old designs can have a script without any saved choices
+            if ext != ".settings":  # An earlier design format can have a script without saved settings.
                 return None
     return mark.hexdigest()[:16]
 
 
 def get_state(redraw_only=False):
-    # a design can be edited from the page when its script was sent along with it
+    # Permit editing in the Remote if the design includes its script.
     sorted_into = SCENE["categories"]()             # noqa: F821  the categories made in LED Studio, and what is in each
     here, rate = map_mark(), render_fps()
     designs = library_designs(include_stale=True)
@@ -2604,7 +2633,7 @@ def get_state(redraw_only=False):
                 "room": m.get("room") is True,
                 "editable": os.path.exists(os.path.join(LIBRARY, m["id"] + ".js")),
                 "old": m["id"] in unavailable or needs_redraw(m, here, rate),
-                "skip": REDRAW["failed"].get(m["id"]) == here,                   # ... and a page could not draw it again (redraw_claim)
+                "skip": REDRAW["failed"].get(m["id"]) == here,                   # A Remote page failed to render the design again. See redraw_claim.
                 "cats": sorted_into["effects"].get(m.get("name") or "", [])}
                for m in designs]
     for effect, meta in zip(effects, designs):
@@ -2622,7 +2651,7 @@ def get_state(redraw_only=False):
         return c.status(c is CONTROLLERS[0])
 
     results, errors = on_all(read)
-    errors = list(dict.fromkeys(errors))            # each problem once
+    errors = list(dict.fromkeys(errors))            # List each fault one time.
     expires, problem = SCENE.get("sync_problem", (0, ""))
     if expires > time.monotonic():
         errors.append(problem)
@@ -2647,7 +2676,7 @@ def get_state(redraw_only=False):
             current = mode.get("unique_id")
         stored = [{"id": m.get("unique_id"), "name": m.get("name") or "Unnamed", "preview": preview_version(m.get("unique_id"))}
                   for m in lead["movies"]]
-        effects += [e for e in stored if e["id"] not in hidden]       # ones hidden on the remote stay on the lights, unlisted
+        effects += [e for e in stored if e["id"] not in hidden]       # Keep hidden effects on the controller and omit them from the Remote list.
         on_lights = [{"id": e["id"], "name": e["name"], "hidden": e["id"] in hidden} for e in stored]
     finding, previewing = current == ENDS_ID, current == PREVIEW_ID
     if finding or previewing:
@@ -2682,28 +2711,30 @@ def get_state(redraw_only=False):
             "clock": time.strftime("%H:%M"), "day": time.localtime().tm_wday,
             "playlists": lists,
             "devices": devices, "leds": sum(d["leds"] for d in TREE), "finding": finding, "end_leds": END_LEDS,
-            "title": SCENE["name"](), "scene": SCENE["id"],        # this scene's name, shown at the top of the mobile view
-            "scenes": SCENE["scenes"](),                  # every scene, for the mobile view's switcher
-            "synced": SCENE["synced"](),                  # True while this scene plays in step with others
-            "categories": sorted_into["categories"],      # for the mobile view's filter
-            "setup": bool(CONTROLLERS),                   # False until LED Studio's wizard has been through
-            "previewing": previewing,                     # LED Studio is trying a design out on the tree
-            "stored": on_lights,                          # effects the Twinkly app put on the lights, and which are hidden here
+            "title": SCENE["name"](), "scene": SCENE["id"],        # Scene name in the Remote header.
+            "scenes": SCENE["scenes"](),                  # Scenes for the Remote scene selector.
+            "synced": SCENE["synced"](),                  # True if the scene has synchronized playback.
+            "categories": sorted_into["categories"],      # Categories for the Remote filter.
+            "setup": bool(CONTROLLERS),                   # False before initial setup completes.
+            "previewing": previewing,                     # Studio preview status.
+            "stored": on_lights,                          # Controller effects that are hidden in the Remote.
             "redraw": redraw, "stale": stale,
-            "map": here,                                  # which map that is: a page drawing designs again stops if it changes
+            "map": here,                                  # Map identifier. Cancel a render if the map changes.
             "brightness": brightness, "speed": round(STREAMER.speed * 100),
-            "can_speed": current in library_ids,          # speed only applies to designs this program streams
+            "can_speed": current in library_ids,          # Speed control applies to streamed designs only.
             "favorites": [f for f in recall().get("favorites", []) if isinstance(f, str)]}
 
 
-BORROWED = {}           # what the tree was doing before a tool (strand ends, the studio's preview) took it over
+BORROWED = {}           # Playback state before the strand tool or Studio preview used the lights.
 TOOLS = (ENDS_ID, PREVIEW_ID)
 
 
 def borrow_tree():
-    """Notes what the tree is doing so it can be given back afterwards. Call with ACTION held."""
+    """Save the current playback state for restoration after a tool uses the lights.
+    Hold ACTION when you call this function.
+    """
     if STREAMER.alive() and STREAMER.current in TOOLS:
-        return                                      # one tool handing over to the other: keep the earlier note
+        return                                      # Keep the original playback state when one tool replaces another.
     if STREAMER.alive() and STREAMER.current:
         before = {"id": STREAMER.current, "playlist": STREAMER.playlist, "seconds": STREAMER.seconds}
     else:
@@ -2716,7 +2747,7 @@ def borrow_tree():
 
 
 def return_tree():
-    """Puts the tree back on what it was doing before a tool took it over. Call with ACTION held."""
+    """Restore the playback state from before tool use. Hold ACTION when you call this function."""
     before = dict(BORROWED)
     restore_errors = []
     if before.get("id"):
@@ -2734,7 +2765,7 @@ def return_tree():
 
 
 def find_ends(on):
-    """Lights the far end of every strand, or goes back to what the tree was doing before."""
+    """Light the far end of each strand, or restore the previous playback state."""
     with ACTION:
         finding = STREAMER.alive() and STREAMER.current == ENDS_ID
         if on:
@@ -2769,7 +2800,7 @@ def set_speed(percent):
 
 
 def playback_result(problems, current):
-    """Retire an older group stop only after playback starts and before releasing ACTION."""
+    """Cancel an older group stop after playback starts. Hold ACTION until both operations complete."""
     if not problems and current:
         current(started=True)
     return problems
@@ -2785,7 +2816,7 @@ def set_playlist(ids, seconds, on, which=None, current=None):
 
 
 def refresh_playlist(which, current):
-    """Update an already playing list without turning any light back on."""
+    """Update the active playlist. Keep lights off if they are off."""
     found = named_playlist(which)
     if found:
         with ACTION:
@@ -2795,7 +2826,9 @@ def refresh_playlist(which, current):
 
 
 def _set_playlist(ids, seconds, on, which, previous=None, reclaim=True, current=None):
-    """Call with ACTION held. Every member of a sync group counts the same slots, even unavailable ones."""
+    """Set the playlist while you hold ACTION.
+    All sync group members count the same slots, including unavailable designs.
+    """
     have = {m["id"] for m in library_designs()}
     ids = list(dict.fromkeys(ids))
     available = [i for i in ids if i in have]
@@ -2822,7 +2855,7 @@ def _set_playlist(ids, seconds, on, which, previous=None, reclaim=True, current=
         return problems
     remember(playlist=playlist)
     if STREAMER.alive():
-        STREAMER.playlist = None            # the scene that is showing carries on by itself
+        STREAMER.playlist = None            # Keep the active playlist entry in playback.
     return []
 
 
@@ -2841,9 +2874,12 @@ def set_sleep(minutes, current=None):
 
 
 def saved_schedule(entries=None):
-    """The timers, in the order they come round in a day. Each: "time" (HH:MM), "action" (on or off), "what" (for on:
-    "" as the lights were, "list:<id>" a named playlist, "playlist" the playlist last used here, or a design's id),
-    "days" (0 Monday to 6 Sunday; all seven unless some were left out) and "paused"."""
+    """Return daily timers in time order.
+    Each record has "time" (HH:MM), "action" (on or off), "what", "days", and "paused".
+    For "on", an empty "what" uses the previous state. "list:<id>" selects a named playlist.
+    "playlist" uses the last playlist in the scene. A design ID selects one design.
+    "days" uses 0 for Monday through 6 for Sunday. The default includes all seven days.
+    """
     out = []
     for e in (recall().get("schedule", []) if entries is None else entries):
         if isinstance(e, dict) and re.match(r"^([01]\d|2[0-3]):[0-5]\d$", str(e.get("time", ""))) and e.get("action") in ("on", "off"):
@@ -2855,16 +2891,16 @@ def saved_schedule(entries=None):
                         "what": what if e["action"] == "on" and (what == "playlist" or named or DESIGN_ID.match(what)) else "",
                         "days": days or [0, 1, 2, 3, 4, 5, 6], "paused": e.get("paused") is True})
     out = out[:20]
-    return sorted(out, key=lambda e: (e["time"], e["action"] == "on"))        # at the same minute, off comes before on
+    return sorted(out, key=lambda e: (e["time"], e["action"] == "on"))        # At the same minute, process off before on.
 
 
 def set_schedule(entries):
-    remember(schedule=saved_schedule(entries))    # keep only what is well-formed
+    remember(schedule=saved_schedule(entries))    # Keep valid records only.
     return []
 
 
 def run_scheduled(entry):
-    """Does what one line of the daily schedule says (and the scenes in sync with this one do the same)."""
+    """Apply one daily schedule entry to the scene and its sync group."""
     if not SCENE.get("alive", True):  # noqa: F821
         return
     mirror = SCENE["timer_mirror"]()               # noqa: F821
@@ -2910,7 +2946,7 @@ def stop_clock():
 
 
 def clockwork():
-    """Runs in the background: the sleep timer and the daily schedule."""
+    """Check the sleep timer and daily schedule in the background."""
     fired = None
     while SCENE.get("alive", True):                 # noqa: F821
         if CLOCK_STOP.wait(5) or not SCENE.get("alive", True):  # noqa: F821
@@ -2935,19 +2971,18 @@ def clockwork():
                             run_scheduled(entry)
                         except OSError:
                             note("Could not run a scheduled event. Check the scene's settings.")
-        except Exception as e:                   # never let one bad moment stop the clock
+        except Exception as e:                   # Continue the timer loop after an event fails.
             note("The clock that runs timers hit an error:" + chr(10) + traceback.format_exc())
 
 
-# ---------- a device whose address has changed ----------
-# A router can hand a light a new address at any time (after a power cut, say). Every device has a name of its own
-# that does not change: a Govee light's device id, a string controller's hardware address, a Hue bridge's id. It is
-# noted the first time the device answers. When a device then stops answering for a while, the network is asked,
-# the same way the Setup Wizard's search asks, whether that same device is somewhere else; if it is, this server's
-# own files are pointed at the new address. Nothing on the device is changed.
+# Device address recovery
+# A router can assign a new IP address to a device.
+# Save the device ID of a Govee light, the hardware address of a Twinkly controller, or the ID of a Hue Bridge.
+# If a device stays offline, use discovery to find the same identity at a new address.
+# Change local files only.
 
 def device_uid(c):
-    """What the device at a controller's address calls itself, or "" if it does not say."""
+    """Return the device identity from the controller, or an empty string if it gives no identity."""
     try:
         if c.kind == "govee":
             return str(govee.search(1.2, also=[c.ip]).get(c.ip, {}).get("id") or "")
@@ -2961,15 +2996,15 @@ def device_uid(c):
 
 
 def rewrite_device(c, **changes):
-    """Changes what config.json (and, for an address, the map's own list of devices) says about one device."""
+    """Update one device in config.json. For an address change, also update the device list in the map.
+    """
     global CONFIG, TREE
     changes["binding"] = member_binding(c)
     config = dict(CONFIG)
     config["controllers"] = [dict(e, **changes) if e.get("ip") == c.ip else e for e in CONFIG.get("controllers", [])]
     files = [(CONFIG_PATH, json.dumps(config, indent=2).encode())]
     if "ip" in changes:
-        # follow() holds the map lock. Bind old backups before the old address
-        # is free for another controller, even if only one device moved today.
+        # Hold the map lock in follow(). Add device signatures to old backups before reuse of the former address.
         layout = map_now()
         if layout is not None:
             if c.kind == "twinkly":
@@ -2992,7 +3027,7 @@ def rewrite_device(c, **changes):
 
 
 def learn_uid(c):
-    """Notes a device's own name, once, while it is answering."""
+    """Save the device identity once, while the device replies to requests."""
     uid = device_uid(c)
     if uid and hardware_key(c) and twinkly_identity(uid) != hardware_key(c):
         with c.lock:
@@ -3009,7 +3044,7 @@ def learn_uid(c):
 
 
 def look_for(c):
-    """Looks on the network for a device that has stopped answering at its address. Returns its new address, or None."""
+    """Search for an offline device. Return its new address or None."""
     if not c.uid and not hardware_key(c):
         return None
     taken = lambda ip: any(k.ip == ip for k in CONTROLLERS) or SCENE["used_by"](ip)     # noqa: E731, F821
@@ -3039,7 +3074,9 @@ def look_for(c):
 
 
 def recover_swapped_addresses(c):
-    """A router can exchange two leases, leaving neither address free for follow()."""
+    """Recover two controllers after the router exchanges their address leases.
+    In this condition, neither address is free for follow().
+    """
     if c.kind != "twinkly" or not c.down or not hardware_key(c) or c._flashing():
         return False
     # Only a positive match in both directions justifies moving either entry.
@@ -3111,7 +3148,7 @@ def recover_swapped_addresses(c):
 
 
 def follow(c):
-    """A device that has been away a while: if it is found at another address, carry on with it there."""
+    """Find an offline device at its new address and continue to use it there."""
     if recover_swapped_addresses(c):
         return True
     old = c.ip
@@ -3123,7 +3160,7 @@ def follow(c):
                 or any(other.ip == new for other in CONTROLLERS)
                 or SCENE["used_by"](new)):  # noqa: F821
             return False
-        if c.kind == "hue":                             # the keys its bridge gave are kept by the bridge's address
+        if c.kind == "hue":                             # Find bridge keys by bridge address.
             keys = SCENE["hue_keys"](c.bridge_ip)       # noqa: F821
             if keys:
                 SCENE["hue_keep"](new.split("#", 1)[0], keys)      # noqa: F821
@@ -3140,23 +3177,24 @@ def follow(c):
     return True
 
 
-HEALTH_EVERY = number(os.environ.get("LED_STUDIO_HEALTH_EVERY"), 15, 1, 600)      # seconds between looks at the devices (shorter for tests)
+HEALTH_EVERY = number(os.environ.get("LED_STUDIO_HEALTH_EVERY"), 15, 1, 600)      # Device check interval in seconds. Tests can use a shorter interval.
 
 
 def health():
-    """Runs in the background, so that one device going away never holds anything up.
-
-    A device that has stopped answering is marked (Controller.down) and left alone by everything else; this
-    tries it again every so often and, when it answers, puts it back to work: into the live feed if one is
-    running. It also notices a set that was switched off and on again while a design was playing (it comes back
-    showing its own thing) and brings it back into the feed."""
+    """Check device health in the background.
+    Other operations omit a controller with Controller.down set.
+    This check sends requests to offline controllers at intervals.
+    If a controller replies, make it available and add it to active playback.
+    Also add controllers that return to their own effect after a power cycle.
+    """
     turn = 0
-    again = {}                                      # device -> (not before this moment, the wait that led to it)
-    away, asked, looked = {}, set(), {}             # turns in a row a device has not answered; whose own name was asked for; when each was last looked for
+    again = {}                                      # Per-device retry time and delay.
+    away, asked, looked = {}, set(), {}             # Consecutive failures, requested device identities, and last search times.
 
     def join(c, probe=False):
-        """Brings a device into the running feed. One that cannot be brought in is tried less and less often
-        (every half minute at first, every ten minutes in the end), so that nothing is pestered for ever."""
+        """Add the device to active playback.
+        If it cannot join, increase the interval between attempts from 30 seconds to 10 minutes.
+        """
         try:
             with STREAMER.gate:
                 if (SCENE.get("alive", True) and c in CONTROLLERS and STREAMER.feeding()  # noqa: F821
@@ -3197,7 +3235,7 @@ def health():
                         away[id(c)] = 0
                 try:
                     if streaming and time.monotonic() < again.get(c.ip, (0, 0))[0]:
-                        continue                    # it could not be brought in a moment ago: not yet
+                        continue                    # Wait until the device retry time.
                     lead = STREAMER.leader() if streaming else None
                     if streaming and c.kind == "hue" and c is not lead and not c.check_stream():
                         continue
@@ -3206,9 +3244,9 @@ def health():
                         if reconnect:
                             join(c, probe=True)
                         else:
-                            c.probe()                                    # still away: this raises and we move on
+                            c.probe()                                    # An offline probe raises an exception. Continue with the next device.
                         if STREAMER.error and STREAMER.error.startswith(c.name + " "):
-                            STREAMER.error = None                       # the complaint about it no longer holds
+                            STREAMER.error = None                       # Clear the previous connection error.
                         if streaming and not reconnect:
                             join(c)
                     elif streaming and c is lead and c in STREAMER.live_errors:
@@ -3218,7 +3256,7 @@ def health():
                             join(c)
                     elif streaming and c is not lead:
                         if lead and STREAMER.live_errors.get(lead) != "entry" and not lead.down and lead.mode() != "rt":
-                            continue                # the lights are being run from their own app: the feed is about to step aside
+                            continue                # The manufacturer app took control. Release the active stream.
                         if c.kind == "govee" and c.ready():
                             feed = STREAMER.thread
                             if c.live_mode() != "rt":
@@ -3230,16 +3268,16 @@ def health():
                         if c in STREAMER.live_errors or not c.ready() or c.mode() != "rt":
                             join(c)
                     elif not streaming and turn % 2 == 1:
-                        # Nothing is playing, so nothing else would notice a set that has been unplugged: ask it
-                        # how it is, twice a minute. If it does not answer it is marked as away (and noted in the log).
+                        # During idle periods, check controller availability twice per minute.
+                        # If a controller does not reply, mark it offline and log the change.
                         c.check()
                 except ControllerError:
                     pass
-        except Exception as e:                   # never let one bad moment stop the checking
+        except Exception as e:                   # Continue health checks after an error.
             note("The check on the devices hit an error:" + chr(10) + traceback.format_exc())
 
 
-# ---------- backup and restore: everything this program keeps, in one file ----------
+# Backup and restore
 BACKUP_NAME = re.compile(r"^(library/[0-9A-Fa-f-]{8,40}\.(bin|json|js|settings)|previews/[0-9A-Fa-f-]{8,40}\.json|remote-state\.json"
                          r"|studio/my-effects/[A-Za-z0-9 _\-()']{1,60}\.js|layout\.json|exclusions\.json)$")
 
@@ -3314,7 +3352,7 @@ def restore_ranges(entries, warnings=None):
 
 
 def backup_snapshot(folder):
-    """Keep frames, settings and previews from the same save. Compression can then run without locks."""
+    """Read frames, settings, and previews from one save. Then compress them without locks."""
     files = {}
 
     def keep(path, name):
@@ -3396,7 +3434,7 @@ def restore_backup(raw, warnings=None):
     try:
         for info in names:
             if info.filename == "layout.json":
-                continue                            # the mapping is kept in the backup, but only LED Studio changes it
+                continue                            # Include the map in the backup. Only Studio can change the active map.
             if info.filename == "exclusions.json":
                 if info.file_size > 1024 * 1024 or ranges:
                     return None
@@ -3446,7 +3484,7 @@ def restore_backup(raw, warnings=None):
         if not source_only <= recoverable:
             return None
     except (zipfile.BadZipFile, zlib.error, RuntimeError, ValueError, OSError, TypeError, OverflowError, EOFError):
-        return None                                 # a damaged file: nothing has been touched
+        return None                                 # Reject a damaged file before changes.
     with SETUP_LOCK, DELETED_LOCK, MAPS_LOCK, DESIGN_LOCK, ACTION:
         if not SCENE.get("alive", True):                # noqa: F821
             return None
@@ -3480,7 +3518,7 @@ def restore_backup(raw, warnings=None):
                     memory.pop(key, None)
                     if key in local:
                         memory[key] = local[key]
-            if synced:                                  # a single backup cannot reset the whole group's speed
+            if synced:                                  # A single-scene backup cannot change the sync group speed.
                 memory["speed"] = STREAMER.speed
             memory.update(sleep_at=0, resumeMasked=None)
             staged.append((MEMORY, json.dumps(memory).encode()))
@@ -3499,7 +3537,7 @@ def restore_backup(raw, warnings=None):
         restore_ranges(ranges, warnings)
         for name, _ in files:
             if name.startswith("studio/my-effects/") and name.endswith(".js"):
-                note_deleted(name[len("studio/my-effects/"):-3], False)     # brought back on purpose, from a backup
+                note_deleted(name[len("studio/my-effects/"):-3], False)     # The backup explicitly restores the effect.
         if not synced:
             STREAMER.speed = number(memory.get("speed", 1.0), 1.0, 0.25, 2.0)
         STREAMER.transition = memory.get("transition", "fade") if memory.get("transition") in TRANSITIONS else "fade"
@@ -3509,7 +3547,7 @@ def restore_backup(raw, warnings=None):
 
 
 def set_hidden(uid, on):
-    """Takes an effect that is stored on the lights off the remote's list, or puts it back. Nothing on the lights changes."""
+    """Show or hide a controller effect in the Remote list. Keep the effect on the controller."""
     with MEMORY_LOCK:
         hidden = [h for h in recall().get("hidden", []) if isinstance(h, str) and h != uid]
         if on:
@@ -3545,7 +3583,7 @@ def play(uid, library=None, current=None):
         if library is not False and not in_room() and room_design(uid):
             return ["These lights are outside the scene."]
         pl = saved_playlist()
-        pl["on"] = False                        # choosing a single design ends the playlist
+        pl["on"] = False                        # A single design selection ends playlist playback.
         # Older clients did not specify whether the id belongs to a Twinkly
         # movie. A missing Studio design must never fall back to movie mode.
         if library is True or (library is None and os.path.exists(os.path.join(LIBRARY, uid + ".bin"))):
@@ -3565,7 +3603,7 @@ def play(uid, library=None, current=None):
 
         remember(library=None, playlist=pl)
         STREAMER.stop()
-        # followers first, then the leader, so the group starts together
+        # Start group followers before the leader.
         _, errors = on_all(start, CONTROLLERS[1:])
         _, lead_errors = on_all(start, CONTROLLERS[:1])
         return playback_result(errors + lead_errors, current)
@@ -3593,12 +3631,12 @@ def power(turn_on, current=None):
         return playback_result(errors, current) if turn_on else errors
 
 
-# ---------- LED Studio: the simulator and effect editor, served from /studio/ ----------
-# Its page asks for everything below under /studio/api/... . Trying a design out on the tree goes through the same
-# streamer the remote uses, so the two never fight over the lights, and stopping puts the tree back as it was.
-# The studio cannot store anything on the controllers: a design reaches the tree by live feed only.
+# Studio API and previews
+# Serve these routes under /studio/api/.
+# Studio and the Remote use the same stream to prevent concurrent control.
+# A preview streams frames. At the end of a preview, restore the previous playback state.
 
-GAMMA = bytes(int((v / 255.0) ** 2.5 * 255.0) for v in range(256))     # the correction the Twinkly app applies before sending
+GAMMA = bytes(int((v / 255.0) ** 2.5 * 255.0) for v in range(256))     # Gamma correction from the Twinkly app.
 EFFECT_NAME = re.compile(r"^[A-Za-z0-9 _\-()']{1,60}$")
 MAX_FRAMES = 64 * 1024 * 1024
 MAX_EFFECT = 2 * 1024 * 1024
@@ -3612,9 +3650,10 @@ class StudioError(Exception):
 
 
 def split_frames(raw):
-    """Studio frames are red, green, blue, white per LED for the whole tree, as the eye should see them. This cuts
-    them into each controller's own frames, in the byte order its LEDs take, gamma-corrected for real LEDs.
-    Returns (one block of frames per controller, number of frames)."""
+    """Split Studio RGBW frames into controller-specific blocks.
+    Use the byte order of each controller and apply gamma correction for the LEDs.
+    Return one block per controller and the number of frames.
+    """
     total = sum(c.leds for c in CONTROLLERS)
     size = total * 4
     if not raw or len(raw) % size:
@@ -3628,21 +3667,21 @@ def split_frames(raw):
             led = bytes(view[start:start + c.leds * 4])
             r, g, b, w = led[0::4], led[1::4], led[2::4], led[3::4]
             o = f * per
-            if c.bytes_per_led == 4:                 # four-color strings take white first
+            if c.bytes_per_led == 4:                 # RGBW strings use white first.
                 block[o:o + per:4], block[o + 1:o + per:4], block[o + 2:o + per:4], block[o + 3:o + per:4] = w, r, g, b
-            else:                                    # three-color strings show the white LED's warm white with their own colors
-                if any(w):                           # (the white of 3000 K, #ffb16e at full: all of it to red, 178/256 to green, 111/256 to blue)
+            else:                                    # For RGB strings, add warm white through the red, green, and blue channels.
+                if any(w):                           # For 3000 K white (#ffb16e), use all of red, 178/256 of green, and 111/256 of blue.
                     shares = (w, bytes(v * 178 >> 8 for v in w), bytes(v * 111 >> 8 for v in w))
                     r, g, b = (bytes(min(255, x + y) for x, y in zip(ch, share)) for ch, share in zip((r, g, b), shares))
                 block[o:o + per:3], block[o + 1:o + per:3], block[o + 2:o + per:3] = r, g, b
-        # LEDs driven directly need the correction; a Hue bridge works the brightness out for its own lamps
+        # Apply this correction to directly controlled LEDs. The Hue Bridge controls its lamp brightness.
         blocks.append(bytes(block).translate(GAMMA) if c.kind == "twinkly" else bytes(block))
         offset += c.leds
     return blocks, frames
 
 
 def studio_preview(raw, fps, expected=None, room=None, *, session="", update=False):
-    """Shows a design from the studio on the tree by streaming it. Nothing is stored on the controllers."""
+    """Stream a Studio design as a preview. The controllers do not store the design."""
     check_map(expected)
     if not CONTROLLERS:
         raise StudioError("The lights have not been set up yet.")
@@ -3679,7 +3718,7 @@ def studio_preview(raw, fps, expected=None, room=None, *, session="", update=Fal
 
 
 def studio_beat(*, session=""):
-    """The studio page checks in every few seconds while it is previewing; the preview ends if it stops."""
+    """Record a Studio preview heartbeat. End the preview if the page stops sending heartbeats."""
     with ACTION:
         running = session == PREVIEW["session"] and STREAMER.alive() and STREAMER.current == PREVIEW_ID
         design = PREVIEW["design"]
@@ -3704,7 +3743,7 @@ def studio_stop(*, session=""):
 
 
 def studio_watch():
-    """Ends a preview whose page has gone away, or that has run for twenty minutes; then forgets its frames."""
+    """End a preview if the page disconnects or if 20 minutes pass. Release its frames."""
     if PREVIEW["design"] is None:
         return
     with ACTION:
@@ -3733,12 +3772,13 @@ def controller_coords(layout, name, count):
     return coords
 
 
-CONTROLLER_READ = {}  # only the latest comparison on this scene can be accepted
+CONTROLLER_READ = {}  # Accept only the latest comparison for this scene.
 
 
 def studio_read_layout(expected=None):
-    """The 3D map each controller keeps (the Twinkly app stores it there when the tree is mapped). Read-only:
-    nothing on the controllers changes. All of them must answer, or nothing is returned."""
+    """Read the 3D maps that the Twinkly app stored on the controllers.
+    Return maps only if all controllers reply. This operation does not change the controllers.
+    """
     setup = CONTROLLERS
     check_map(expected)
     coords, rows, offset = [], [], 0
@@ -3762,16 +3802,18 @@ def studio_read_layout(expected=None):
 
 
 def design_id(name):
-    """A design's id comes from its name, so the same effect has the same id in every scene and sending it again
-    replaces the earlier version."""
+    """Calculate the design ID from its name. The same name has the same ID in all scenes.
+    A new publication with that name replaces its earlier version.
+    """
     h = hashlib.sha256(name.strip().lower().encode("utf-8")).hexdigest().upper()
     return "%s-%s-%s-%s-%s" % (h[:8], h[8:12], h[12:16], h[16:20], h[20:32])
 
 
 def studio_publish_status():
-    """For every effect saved in LED Studio: is it on this scene's mobile view, and made from the script as it is now?
-    LED Studio uses this to put effects on the mobile view by itself. 'ok', 'changed' (the script has been edited
-    since) or 'missing'."""
+    """Report whether each Studio effect is available in the Remote and matches its current script.
+    Studio uses this information for automatic publication.
+    Status values are "ok", "changed", and "missing".
+    """
     out, fits = [], {m["id"]: m for m in library_designs(include_stale=True)}
     here, everywhere, included = map_mark(), None, in_room()
     rate, whole_rate = render_fps(), None
@@ -3791,7 +3833,7 @@ def studio_publish_status():
                 with open(os.path.join(MY_EFFECTS, file), "rb") as a, open(os.path.join(LIBRARY, uid + ".js"), "rb") as b:
                     script = b.read()
                     state = "ok" if script_bytes(a.read()) == script_bytes(script) else "changed"
-                edited = state == "changed"             # the effect itself has been changed since this was drawn (not only the map)
+                edited = state == "changed"             # The effect script has changed since the render.
                 if fits[uid].get("_needsFrames"):
                     state = "changed"
                 # Rebuild frames from an older renderer without treating the script as edited.
@@ -3802,7 +3844,7 @@ def studio_publish_status():
                 if whole and whole_rate is None:
                     whole_rate = drawing_rate(True)
                 if state == "ok":
-                    # Drawn for the map as it is now? (A whole-scene effect: for every scene's map and place.)
+                    # Check the render against the current map. For a whole-scene effect, check every map and position.
                     if whole:
                         everywhere = scene_mark() if everywhere is None else everywhere
                         if fits[uid].get("scene") != everywhere:
@@ -3818,7 +3860,7 @@ def studio_publish_status():
             seconds = loop_seconds(fits[uid], whole_rate if fits[uid].get("room") else rate)
             if seconds:
                 entry["liveSeconds"] = seconds
-        if state != "missing":                         # the settings it was last saved with (perhaps chosen on a phone)
+        if state != "missing":                         # Last saved settings, including changes from the Remote.
             entry["settings"] = design_settings(uid)
         out.append(entry)
     # "Save as new" on the phone makes a library copy with its own id and
@@ -3851,7 +3893,7 @@ def design_settings(uid):
 
 
 def studio_remove_design(name):
-    """Takes a design off this scene's mobile view (when its effect is deleted in LED Studio)."""
+    """Remove the design from the scene's Remote list if the effect no longer exists in Studio."""
     uid = design_id(name)
     with DESIGN_LOCK, ACTION:
         REDRAW["held"].pop(uid, None)
@@ -3865,8 +3907,10 @@ def studio_remove_design(name):
 
 
 def studio_send_design(raw, name, fps, expected=None):
-    """Adds a design from the studio to the remote's library. The same name always gets the same id, so sending
-    a design again replaces the earlier version. Nothing is written to the controllers."""
+    """Add a Studio design to the Remote library.
+    The name gives the design ID. An upload with the same name replaces the earlier version.
+    This operation does not write data to the controllers.
+    """
     name = name.strip()[:60]
     if not name:
         raise StudioError("The design needs a name.")
@@ -3892,7 +3936,7 @@ MAX_INFO = MAX_PREVIEW + 2 * MAX_EFFECT + MAX_SCRIPT
 
 
 def publish_bundle(data, expected, room, studio, redraw_by=None, copy_only=False):
-    """A four-byte header size, JSON description and the worker's RGBW frames."""
+    """Read the four-byte header size, JSON description, and RGBW frames from the worker."""
     if not data or len(data) < 5:
         raise StudioError("The design was missing or too large.")
     size = int.from_bytes(data[:4], "big")
@@ -3952,19 +3996,19 @@ def read_design(uid, copy_only=False):
 
 
 def store_preview(uid, raw):
-    """Keeps a design's moving picture for the remote's page. Returns False if it is not a preview."""
+    """Save the animated preview for the Remote. Return False if the data is invalid."""
     ok = valid_preview(raw)
     if ok:
-        with SHAPE_LOCK:                                # (not while the pictures are being moved: preview_shape)
+        with SHAPE_LOCK:                                # Wait for preview_shape to finish position changes.
             with open(os.path.join(PREVIEWS, uid + ".json"), "wb") as f:
                 f.write(raw)
     return ok
 
 
 def layout_tall(body, expected=None):
-    """Keeps the Height chosen for this scene with its map ({"tall": a number, or null to go back to the map's own
-    shape}), so that every device draws the scene the same. Only that one fact changes: the lights stay where they
-    are in the map, so no copy of the map is kept for it and no design needs drawing again."""
+    """Save the scene display height in "tall" so all devices use the same view.
+    Use null for the original map shape. Keep the map coordinates and rendered designs.
+    """
     tall = body.get("tall") if isinstance(body, dict) else None
     if tall is not None and (not isinstance(tall, (int, float)) or isinstance(tall, bool) or not math.isfinite(tall) or not 0.02 <= tall <= 6):
         raise StudioError("That height cannot be used.")
@@ -3987,16 +4031,16 @@ def layout_tall(body, expected=None):
     return {"saved": True, "tall": layout.get("tall")}
 
 
-SHAPE_LOCK = threading.Lock()         # one moving of the pictures at a time
+SHAPE_LOCK = threading.Lock()         # Update one set of preview positions at a time.
 SHAPE_MARK = os.path.join(PREVIEWS, "shape.mark")
 
 
 def preview_shape(body):
-    """Moves the lights in every design's small picture to where LED Studio now draws them ({"count", "xy"}: the
-    lights of a picture and their places). The colors in a picture stay as they are, so nothing is drawn again.
-    Only pictures of that many lights are changed (the others were made for a different map and will be redrawn).
-    LED Studio asks every time it opens: when these are the places last given and no picture has been stored
-    since, nothing is read at all (a small file, shape.mark, says what was last given and when)."""
+    """Update LED positions in preview images with "count" and "xy" from Studio.
+    Keep the preview colors. Update only previews with the specified LED count.
+    Studio renders other previews again when necessary.
+    Skip preview reads if shape.mark matches the positions and no preview changed.
+    """
     try:
         count, xy = int(body["count"]), body["xy"]
         ok = (1 <= count <= 5000 and isinstance(xy, list) and len(xy) == 2 * count
@@ -4035,7 +4079,7 @@ def preview_shape(body):
         try:
             with open(SHAPE_MARK, "w", encoding="utf-8") as f:
                 f.write(mark)
-            # (dated from when this began, so that a picture stored while it was at work is looked at the next time)
+            # Record the update start time. The next pass checks previews that arrived after that time.
             os.utime(SHAPE_MARK, (began, began))
         except OSError:
             pass
@@ -4043,9 +4087,11 @@ def preview_shape(body):
 
 
 def studio_save_layout(raw, camera_setup=None, edit_mark=None, source_mark=None, reconnect=None):
-    """Replaces the tree's 3D mapping (raw is None to go back to the original). The first time, the mapping as it
-    was is kept as layout-backups/layout-original.json and never overwritten; every change also keeps a dated
-    copy of what it replaced. Only files here are touched: nothing is sent to the controllers."""
+    """Replace the 3D map. Use raw=None to restore the original.
+    Save the first map as layout-backups/layout-original.json. Keep that file for future restores.
+    Save a dated copy of the old map for each change.
+    This function updates server files only.
+    """
     global QUEUES, TREE
     original = os.path.join(LAYOUT_BACKUPS, "layout-original.json")
     with ACTION:
@@ -4093,31 +4139,30 @@ def studio_save_layout(raw, camera_setup=None, edit_mark=None, source_mark=None,
         keep_original(previous)
         if previous and ((camera_setup is not None and map_from(previous) == "controller")
                          or (restored and map_from(previous) != map_from(restored))):
-            map_keep(previous)                     # keep the other choice only after checking the revision
+            map_keep(previous)                     # Check the revision before keeping the other source.
         dated = "layout-" + time.strftime("%Y%m%d-%H%M%S") + ".json"
         shutil.copyfile(LAYOUT, os.path.join(LAYOUT_BACKUPS, dated))
         with open(LAYOUT + ".tmp", "wb") as f:
             f.write(raw)
         swap_in(LAYOUT + ".tmp", LAYOUT)
-        QUEUES, TREE = transition_queues(), tree_devices()      # the remote's wipes and strand ends follow the new mapping
+        QUEUES, TREE = transition_queues(), tree_devices()      # Use the new map for Remote wipes and strand ends.
     return {"saved": True, "backup": "layout-backups/" + dated, "remoteCopy": False}
 
 
-# ---------- mapping the lights with a camera ----------
-# The mobile view films the lights flashing a code and works out from the film where each part of them is
-# (mapview.js, studio/js/mapper.js). What is done here: say what the scene's parts are, flash the steps the page
-# asks for, each for exactly as long as it says, and keep the map it sends back.
+# Camera mapping
+# mapview.js and studio/js/mapper.js calculate LED positions from a recording of a flash code.
+# The server lists the parts, displays the flash steps for the requested times, and saves the map.
 #
-# A PART is what can be told apart on film: an LED, or, on a light that is sent fewer colors than it has LEDs, the
-# run of LEDs one color goes to. Parts start at zero and span just the chosen device or the whole scene.
+# A part is one LED or a range of LEDs with one input color.
+# Part indexes start at zero for the selected device or scene.
 
 MAPPING = {"thread": None, "stop": threading.Event(), "lock": threading.Lock(), "handoff": threading.Lock()}
 def map_give_way():
-    """Ends whatever the mapping screen has on the lights (the code being flashed, or how far the mapping has got),
-    because something else is about to use them: a design was chosen, the lights were switched, a timer came round,
-    LED Studio is trying a design out, the server is stopping. The lights are handed back before this returns. What
-    was playing before the mapping is not brought back by it: whatever is taking over says what plays now.
-    Returns what that was (for the server stopping, which wants it remembered), or None."""
+    """End the mapping flash or progress display before another operation uses the lights.
+    Release the lights before the function returns.
+    The next operation controls playback. This function does not resume the previous design.
+    Return the previous playback state for shutdown, or None.
+    """
     stop_locator()
     stop_step()
     # Do not wait on the mapping screen's lock. It can be held by a slow
@@ -4137,7 +4182,7 @@ def map_give_way():
 
 
 def map_indices(c):
-    """Only address parts which can actually light up during a pass."""
+    """Return only the LED positions that can light during a pass."""
     hidden = {i for first, last in c.excluded for i in range(first - 1, last)}
     return [i for i in range(selectable_count(c)) if i not in hidden]
 
@@ -4158,7 +4203,7 @@ def map_key(controllers, camera=True):
 def map_selected(target, camera=True):
     controllers = tuple(CONTROLLERS)
     key = map_key(controllers, camera)
-    if target is None or target == key:  # older phones map the whole scene
+    if target is None or target == key:  # Earlier Remote versions map the full scene.
         return controllers
     for i, c in enumerate(controllers):
         if target == "%s-%d" % (key, i):
@@ -4167,7 +4212,7 @@ def map_selected(target, camera=True):
 
 
 def map_about():
-    """What the mapping screen needs to know before it starts."""
+    """Return the scene and device data for the start of a mapping pass."""
     devices, first = [], 0
     with ACTION:
         controllers = tuple(CONTROLLERS)
@@ -4192,11 +4237,12 @@ def map_owner(body):
 
 
 def map_flash(body, controllers, target=None):
-    """Flashes the steps the page asks for: {"steps": [{"seconds", "lit": which parts, a bit each, in base64}],
-    "level": how bright, 0.05 to 1}. A step in colors has "r", "g" and "b" in place of "lit": which parts show red,
-    which green, which blue (a part in all three is white). Whatever was playing is stopped for it and comes back
-    afterwards. Answers once the lights are taken and the first step is about to show, so the page knows how long
-    to go on filming: {"seconds", "parts"}."""
+    """Display the flash steps from the mapping page at "level" from 0.05 through 1.
+    Each step has "seconds" and a base64 bit mask in "lit".
+    A color step uses "r", "g", and "b" masks. An LED in all three masks shows white.
+    Pause the previous playback for the flash sequence. Resume it after the sequence.
+    Return {"seconds", "parts"} when the lights are available and the first step is about to start.
+    """
     owner = map_owner(body)
     if body.get("stop"):
         # Cancel even a brightness change still waiting for go_live(), without stopping another device.
@@ -4217,7 +4263,7 @@ def map_flash(body, controllers, target=None):
             masks = [base64.b64decode(str(step[key])) for key in (("lit", "lit", "lit") if "lit" in step else ("r", "g", "b"))]
             if not 0.1 <= seconds <= 3 or any(len(bits) != (total + 7) // 8 for bits in masks):
                 raise ValueError
-            # each part's color in this step: red 1, green 2, blue 4, added up
+            # Color bits for each part: 1 red, 2 green, and 4 blue.
             steps.append((seconds, [sum((masks[c][k >> 3] >> (k & 7) & 1) << c for c in range(3)) for k in range(total)]))
         if not 1 <= len(steps) <= 60 or sum(sec for sec, _ in steps) > 45:
             raise ValueError
@@ -4229,9 +4275,10 @@ def map_flash(body, controllers, target=None):
 
 
 def map_start(controllers, steps, level, kind, asked=None, lead=None, owner="", target=None):
-    """Takes the lights and starts showing `steps` on them: the code ("flash"), or how far the mapping has got
-    ("show"). A flash waits for nothing but another flash; a showing gives way to either, and what was playing
-    before the first of them is remembered through all of them, to carry on with when the last is over."""
+    """Start the code ("flash") or progress display ("show") on the lights.
+    A flash waits only for another flash. A progress display yields to either type.
+    Keep the original playback state across these displays. Restore it after the last display ends.
+    """
     def called_off():
         stopped, session, when = MAPPING.get("stopped", (None, None, 0))
         return asked is not None and controllers == stopped and session == owner and when >= asked
@@ -4251,18 +4298,18 @@ def map_start(controllers, steps, level, kind, asked=None, lead=None, owner="", 
                 raise StudioError("Other lights in this scene are being mapped. Finish that mapping first.")
             if MAPPING.get("kind") != "show":
                 raise StudioError("The lights are flashing already. Wait for them to finish.")
-            MAPPING["handover"] = True                  # (it is not to bring back what was playing: this is)
+            MAPPING["handover"] = True                  # The new display will restore the previous playback state.
             MAPPING["stop"].set()
             thread.join(6)
             was = MAPPING.get("was")
         else:
-            was = None                                  # what was playing, to carry on with afterwards
+            was = None                                  # Save the playback state for restoration after the display.
             if STREAMER.feeding() and STREAMER.current not in (ENDS_ID, PREVIEW_ID):
                 was = (STREAMER.current, list(STREAMER.playlist) if STREAMER.playlist else None, STREAMER.seconds)
             STREAMER.stop()
         if STREAMER.feeding():
-            # (the showing this takes over from had, in its last moment, brought back what was playing: that is
-            # stopped again, and is what to carry on with afterwards)
+            # If the previous display restored playback before the new display started, pause it again.
+            # Keep that state for restoration after the new display.
             if STREAMER.current not in (ENDS_ID, PREVIEW_ID):
                 was = (STREAMER.current, list(STREAMER.playlist) if STREAMER.playlist else None, STREAMER.seconds)
             STREAMER.stop()
@@ -4307,12 +4354,13 @@ def map_start(controllers, steps, level, kind, asked=None, lead=None, owner="", 
 
 
 def map_show(body, controllers, target=None):
-    """Shows on the lights themselves how far the mapping has got, until the next pass or for `seconds` (four
-    minutes if not said): {"r": which parts show red, "g": which green, a bit each in base64, "level"}. A part in
-    both is yellow. The mapping screen sends red for a part no pass has found, yellow for one found but not yet
-    agreed on by two passes, green for one that is: a progress bar to walk along. With "b" as well (which show
-    blue) a part in all three is white: the screen shows every light so while the brightness to map at is being
-    chosen, and sends again as the slider moves, which changes what is showing without a break."""
+    """Show mapping progress until the next pass or until "seconds" elapse.
+    The default duration is four minutes. Accept "level" and base64 masks in "r" and "g".
+    Red identifies an LED with no reading. Yellow identifies an LED with no second confirmation.
+    Green identifies a confirmed LED.
+    With "b", an LED in all three masks shows white for the brightness adjustment.
+    Slider changes update the display without interruption.
+    """
     asked, owner = time.monotonic(), map_owner(body)
     if not controllers:
         raise StudioError("The lights have not been set up yet.")
@@ -4335,15 +4383,15 @@ def map_show(body, controllers, target=None):
     return {"shown": True, "seconds": seconds}
 
 
-# Seconds the lights stay dark before the first step, once they are taken, unless the page asks for more ("lead").
-# It asks for a full second: the lights may have been showing how far the mapping has got until that moment, and
-# the film has to hold a stretch of dark, and nothing before it, ahead of the code.
+# Dark interval in seconds before the first step, unless the page requests a longer "lead".
+# The page requests one second for the recording to capture a dark reference after the progress display.
 MAP_LEAD = 0.6
 
 
 def map_blocks(controllers, lit, level):
-    """One picture for the lights, as each controller takes it: lit says each part's color (red 1, green 2, blue 4,
-    added up), level how bright."""
+    """Make one frame in the format of each controller.
+    Use the red, green, and blue bits in lit, with values 1, 2, and 4. Set brightness from level.
+    """
     full = max(1, min(255, round(255 * level)))
     shades = [bytes(full if color >> c & 1 else 0 for c in range(3)) for color in range(8)]
     blocks, part = [], 0
@@ -4352,7 +4400,7 @@ def map_blocks(controllers, lit, level):
         for first, past in map_runs(c):
             if lit[part]:
                 for j in range(first, past):
-                    o = j * c.bytes_per_led + (1 if c.bytes_per_led == 4 else 0)       # four-color strings take white first
+                    o = j * c.bytes_per_led + (1 if c.bytes_per_led == 4 else 0)       # RGBW strings use white first.
                     block[o:o + 3] = shades[lit[part]]
             part += 1
         blocks.append(bytes(block))
@@ -4362,17 +4410,16 @@ def map_blocks(controllers, lit, level):
 def map_run(controllers, steps, was, stop, level=1.0, kind="flash", lead=None):
     sock, shading = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), []
     try:
-        for c in controllers:                           # a Govee light is not to shade one part into the next
+        for c in controllers:                           # Disable interpolation between Govee sections.
             if c.kind == "govee":
                 shading.append((c, c.blend))
                 c.blend = False
-        pictures = [map_blocks(controllers, lit, level) for _, lit in steps]       # every step's colors, ready before the first
+        pictures = [map_blocks(controllers, lit, level) for _, lit in steps]       # Prepare the colors for all steps before the flash sequence.
         dark = [bytes(c.leds * c.bytes_per_led) for c in controllers]
 
         def show(blocks, until):
-            # Sent at once and then again a few times a second (a light leaves the frame-by-frame mode if frames
-            # stop coming), but not just before the next step is due: a light takes frames only so fast, and one
-            # sent then would make it miss the step's first.
+            # Send a frame immediately, then several times per second to keep live mode.
+            # Omit a repeat near the next step deadline so the device can accept its first frame.
             while not stop.is_set():
                 for c, block in zip(controllers, blocks):
                     if c.ready():
@@ -4390,8 +4437,8 @@ def map_run(controllers, steps, was, stop, level=1.0, kind="flash", lead=None):
                 due += seconds
                 show(blocks, due)
         else:
-            # A showing goes on until its time is up, and may be changed as it goes (map_show does, for a slider
-            # being moved): what to show, and until when, are looked up afresh each time round.
+            # Read the current display and deadline on each iteration.
+            # map_show can change the display during a brightness adjustment.
             MAPPING["blocks"], MAPPING["until"] = pictures[0], due + steps[0][0]
             while not stop.is_set() and time.monotonic() < MAPPING["until"]:
                 for c, block in zip(controllers, MAPPING["blocks"]):
@@ -4418,14 +4465,15 @@ def map_run(controllers, steps, was, stop, level=1.0, kind="flash", lead=None):
                     waiting.result()
         if kind == "flash":
             note("Flashing the mapping code is over; the lights were handed back")
-        # (what was playing before comes back, unless another flash or showing is taking over, which will see to it)
+        # Restore previous playback unless a new flash or progress display takes control.
         if was and not MAPPING.get("handover"):
             STREAMER.play(*was)
 
 
 def map_fit_device(layout, first, coords, tall):
-    """A camera pass over one device has no scene reference. Keep its old center and fit the new
-    shape inside its previous width and height. A previously flat axis can gain depth or height."""
+    """Fit the new device map in its previous width and height at its original center.
+    A flat axis can gain depth or height. A single-device pass has no scene reference.
+    """
     old = layout["coords"][first:first + len(coords)]
     height = layout.get("tall") or 1
     centers, scales, limits = [], [1, (tall or height) / height, 1], []
@@ -4449,8 +4497,9 @@ def map_fit_device(layout, first, coords, tall):
 
 
 def map_save(body, controllers, target=None, expected=None):
-    """Keeps the map the page worked out: {"coords": [x, up, z for every LED], "tall"}. The map it replaces is kept,
-    as with every change of map (LED Studio's mapping tools can bring it back). Nothing is sent to the lights."""
+    """Save the map coordinates and display height from the page.
+    Make a backup of the previous map for the mapping tools. Do not send data to the lights.
+    """
     # Keep the commit separate from the flash target. A phone must still be
     # able to stop its own flash even if Studio has just edited the map.
     with MAPS_LOCK:
@@ -4514,27 +4563,28 @@ def map_shape(body, controllers):
         return preview_shape(body)
 
 
-# ---------- the maps a scene has, by where each came from ----------
-# A scene's lights can have two maps: the one their own controller holds (read when they were set up, and again
-# whenever the Devices page asks), and one made here with a phone's camera. The one in use is layout.json, which
-# says where it came from ("from"); the other waits beside the backups, and the Devices page swaps them. A map is
-# put aside as it is at that moment, so what the mapping tools changed in it comes back with it. Only files here
-# are touched: the one thing that asks the lights anything is reading the controller's map again.
+# Controller and camera maps
+# A scene can have a map from its controllers and a map from a phone camera.
+# layout.json stores the active map and its source in "from". The other map stays next to the backups.
+# The Devices page can switch maps. A backup includes changes from the mapping tools.
+# Only the controller map refresh sends a request to the lights.
 
 MAP_KEPT = {"controller": "map-controller.json", "studio": "map-studio.json"}
 MAPS_LOCK = threading.Lock()
 
 
 def map_from(layout):
-    """Where a map came from: "studio" (made here with a camera) or "controller" (read from the lights, or laid
-    out by the Setup Wizard for lights that keep no map)."""
+    """Return the map source. "studio" identifies camera maps.
+    "controller" identifies controller maps and maps that the Setup Wizard creates for lights without a map.
+    """
     said = layout.get("from")
     return said if said in MAP_KEPT else "studio" if str(layout.get("mapped") or "").startswith("camera") else "controller"
 
 
 def map_aligned(kept, layout, extend=False):
-    """Match every block to one current device, even when equal strings have changed order.
-    Never take names, addresses, strand boundaries or controller settings from an old map."""
+    """Match each map block to its current device, including devices that changed order.
+    Use the current names, addresses, strand boundaries, and controller settings.
+    """
     try:
         n = int(kept["ledCount"])
         growing = extend and len(kept["devices"]) < len(layout["devices"])
@@ -4619,7 +4669,7 @@ def saved_map(which, layout):
             raw = f.read()
         kept = json.loads(raw)
         if which != "original":
-            kept["from"] = which         # older backups may not have a source label
+            kept["from"] = which         # Older backups can omit the source label.
         aligned = map_aligned(kept, layout)
         if aligned or not layout:
             return aligned, None
@@ -4647,7 +4697,7 @@ def saved_map(which, layout):
 
 
 def map_kept(which, layout, reconnect=None):
-    """Unattended updates may only use maps whose membership can be verified."""
+    """Use a stored map for an automatic update only if its device membership is correct."""
     aligned, review = saved_map(which, layout)
     if reconnect is not None and (not review or reconnect != review["tag"]):
         raise MapChanged("The saved map changed. Reload and try again.")
@@ -4664,7 +4714,7 @@ def keep_original(layout):
 
 
 def map_destination(which):
-    """Keep an unsigned backup intact if a new setup or camera map takes its slot."""
+    """Keep a backup without a signature if a new setup or camera map needs its slot."""
     path = saved_map_path(which)
     try:
         with open(path, "rb") as f:
@@ -4685,7 +4735,7 @@ def map_destination(which):
 
 
 def map_keep(layout):
-    """Puts a map aside, under where it came from."""
+    """Save a map in the backup slot for its source."""
     which = map_from(layout)
     os.makedirs(LAYOUT_BACKUPS, exist_ok=True)
     path = map_destination(which)
@@ -4695,13 +4745,13 @@ def map_keep(layout):
 
 
 def map_when(layout):
-    """When a map was made or read, as it is written in it ("" if it does not say)."""
+    """Return the map date, or an empty string if the map has no date."""
     made = str(layout.get("mapped") or "")
     return made[8:] if map_from(layout) == "studio" and made.startswith("camera, ") else str(layout.get("read") or "") if map_from(layout) == "controller" else ""
 
 
 def map_with(layout, other, which):
-    """The scene's layout with another map's places for its lights. The devices and their names stay as they are."""
+    """Use the positions from another map. Keep the current devices and names."""
     new = dict(layout)
     new["coords"] = other["coords"]
     for key in ("tall", "mapped", "read"):
@@ -4732,8 +4782,9 @@ def map_now():
 
 
 def map_choices():
-    """The maps this scene can use: {"from": the one in use, "maps": [{"from", "when"}, ...], "refresh": whether
-    its lights have a controller that can be asked for its map}."""
+    """Return the active source in "from" and available maps in "maps".
+    Each map has "from" and "when". "refresh" shows whether a controller can supply a map.
+    """
     with ACTION:
         layout = map_now()
         revision = map_mark()
@@ -4756,7 +4807,9 @@ def map_choices():
 
 
 def map_use(body, expected=None):
-    """Brings the map from {"from": "controller" or "studio"} into use, and puts the one in use aside."""
+    """Use the map from the requested source, "controller" or "studio".
+    Make a backup of the active map.
+    """
     which = body.get("from")
     if which not in MAP_KEPT:
         raise StudioError("Bad request.")
@@ -4805,8 +4858,10 @@ def map_import(token, expected):
 
 
 def map_refresh(expected=None):
-    """Asks the lights' controllers for their map again. It becomes the controller's map here: in use at once if
-    that is the map in use, else waiting to be chosen. Only reads from the lights. {"changed": is it in use}."""
+    """Read the maps from the controllers again.
+    Replace the active map only if its source is "controller". Otherwise, save the new map for later use.
+    Return whether the active map changed in "changed". This function only reads from the controllers.
+    """
     if not CONTROLLERS or any(c.kind != "twinkly" for c in CONTROLLERS):
         raise StudioError("These lights keep no map of their own to read.")
     setup = CONTROLLERS
@@ -4827,11 +4882,11 @@ MAP_PASSES = os.path.join(DATA, "map-passes")
 
 
 def map_pass(body, controllers):
-    """Keeps what the phone read from one pass: where in its picture it found each part, and how sure. Numbers
-    only, a few tens of kilobytes: no picture of any kind is kept (a page from before this was so may still send
-    one: it is dropped). The film itself is never sent here, nor kept anywhere: the phone reads it and lets it go.
-    With these the map can be worked out again on this computer (tools/mapper/passes.mjs). The sixty newest are
-    kept."""
+    """Save the LED positions and confidence values from one camera pass.
+    A pass uses a few tens of kilobytes. Ignore images from older pages.
+    The phone decodes and releases the recording locally. It does not send the recording.
+    Use tools/mapper/passes.mjs to calculate the map from pass data. Keep the latest 60 passes.
+    """
     body.pop("still", None)
     if len(controllers) == 1 and len(CONTROLLERS) > 1:
         body["deviceIndex"] = CONTROLLERS.index(controllers[0])
@@ -4853,9 +4908,9 @@ def map_pass(body, controllers):
     return {"saved": name, "bytes": len(raw)}
 
 
-# ---------- Exclude LEDs (Tools and the mobile scene settings) ----------
-# The selection belongs to one open editor. When a design is playing we replace only this controller's
-# outgoing frame. An idle controller needs its own temporary feed, released if the editor goes away.
+# LED exclusions in Studio Tools and the Remote
+# Each selection belongs to one open editor. During playback, replace the frame of the selected controller only.
+# For an idle controller, start a temporary stream. Release it when the editor closes.
 LOCATOR = None
 LOCATOR_SECONDS = 20
 
@@ -4869,7 +4924,9 @@ def locating(c):
 
 
 def output_frame(c, block):
-    """Last step after fades, wipes and white-channel conversion. Never modify stored frames."""
+    """Prepare the final frame after fades, wipes, and white-channel conversion.
+    Keep stored frames unchanged.
+    """
     active = locating(c)
     if active:
         block = active["block"]
@@ -5002,16 +5059,17 @@ def edit_exclusions(body):
         return {"excluded": c.excluded}
 
 
-# ---------- setting up: finding the lights on the network and reading what they are ----------
-# LED Studio's first-run wizard uses these. Everything here only asks the lights about themselves, the way the
-# Twinkly app does when it looks for them; the one thing that changes is this server's own config.json and layout.json.
+# Setup Wizard device discovery
+# Use read-only requests to identify lights. Twinkly discovery uses the same broadcast as the Twinkly app.
 
-SETUP_SIGNINS = {}          # controllers the wizard has signed in to, by address, so each is only signed in to once
+SETUP_SIGNINS = {}          # Cache signed-in controllers by address for the Setup Wizard.
 CONFIG_BACKUPS = os.path.join(os.path.dirname(os.path.abspath(CONFIG_PATH)), "setup-backups")
 
 
 def home_address(ip):
-    """True for an address on a home network (or this machine). The wizard will not talk to anything else."""
+    """Return True for a private network address or an address of this computer.
+    The wizard sends requests only to these addresses.
+    """
     try:
         return isinstance(ip, str) and ipaddress.IPv4Address(ip).is_private
     except ValueError:
@@ -5019,22 +5077,22 @@ def home_address(ip):
 
 
 def setup_controller(ip, name="", leds=0, bytes_per_led=3):
-    """The controller object for an address: the one already in use if there is one, so no new sign-in is needed."""
+    """Return the controller object for the address. Reuse its existing session if available."""
     for c in CONTROLLERS:
         if c.ip == ip:
             return c
     # Two simultaneous searches must use the same sign-in and request lock.
     c = SETUP_SIGNINS.setdefault(ip, Controller(name or ip, ip, leds, bytes_per_led))
-    c.down = False                                      # nothing in the background retries these: the wizard does
+    c.down = False                                      # The wizard retries these requests without a background probe.
     return c
 
 
 def setup_broadcast(seconds=2.5):
-    """Asks every Twinkly device on the network to answer, as the Twinkly app does. Returns their addresses."""
+    """Send a Twinkly discovery broadcast. Return the addresses that reply."""
     found, targets = set(), {("255.255.255.255", 5555)}
     try:
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        probe.connect(("10.255.255.255", 1))                # sends nothing: just learns this machine's own address
+        probe.connect(("10.255.255.255", 1))                # Get the local address without sending a packet.
         mine = probe.getsockname()[0]
         probe.close()
         targets.add((mine.rsplit(".", 1)[0] + ".255", 5555))
@@ -5047,7 +5105,7 @@ def setup_broadcast(seconds=2.5):
         end = time.monotonic() + seconds
         sent = 0.0
         while time.monotonic() < end:
-            if time.monotonic() - sent > 0.8:               # ask a few times; a busy device can miss one
+            if time.monotonic() - sent > 0.8:               # Repeat discovery because a busy device can miss a request.
                 sent = time.monotonic()
                 for target in targets:
                     try:
@@ -5069,24 +5127,30 @@ def setup_broadcast(seconds=2.5):
 
 
 def setup_neighbours():
-    """The addresses to ask one by one, from LED_STUDIO_FIND_IN: home networks such as 192.168.1.0/24, with commas
-    between them. Empty unless it is set. Each can hold at most 256 addresses, and there can be four."""
+    """Return the host addresses to query from LED_STUDIO_FIND_IN.
+    Use commas between up to four private IPv4 networks.
+    Use prefixes from /20 through /32. Remove duplicate host addresses.
+    If the variable is unset, return an empty list.
+    """
     hosts = []
     for text in [t.strip() for t in os.environ.get("LED_STUDIO_FIND_IN", "").split(",") if t.strip()][:4]:
         try:
             net = ipaddress.IPv4Network(text, strict=False)
         except ValueError:
             net = None
-        if net is None or not net.is_private or net.prefixlen < 24:
-            note("LED_STUDIO_FIND_IN: %s was left out. It should be a home network such as 192.168.1.0/24, and no larger." % ascii(text[:40]))
+        if net is None or not net.is_private or net.prefixlen < 20:
+            note("LED_STUDIO_FIND_IN: %s was left out. Use a private IPv4 network with a prefix from /20 to /32." % ascii(text[:40]))
             continue
         hosts += [str(ip) for ip in net.hosts()]
-    return hosts
+    return list(dict.fromkeys(hosts))
 
 
 def setup_ask_each(hosts):
-    """Puts the broadcast's question to each address in turn, for a container whose own network keeps broadcasts in.
-    Returns the addresses that answered."""
+    """Send a UDP discovery request directly to each specified IPv4 address.
+
+    Use this method if the container network does not forward UDP broadcasts.
+    Return the set of IPv4 addresses that send a valid reply.
+    """
     found = set()
     if not hosts:
         return found
@@ -5098,19 +5162,21 @@ def setup_ask_each(hosts):
                 sock.settimeout(max(0.001, end - time.monotonic()))
                 try:
                     data, sender = sock.recvfrom(1024)
-                except OSError:                             # nothing yet, or an address with nobody at it
+                except OSError:                             # No reply arrived within the current interval.
                     continue
                 if b"OK" in data and sender[1] == 5555 and sender[0] in asked:
                     found.add(sender[0])
 
         asked = set(hosts)
-        for _ in range(2):                                  # a busy device can miss one
-            for host in hosts:
-                try:
-                    sock.sendto(b"\x01discover", (host, 5555))
-                except OSError:
-                    pass
-                listen(0.004)                               # not all at once: a router may drop a burst
+        batch_size = 1 if len(hosts) <= 1024 else 8
+        for _ in range(2):                                  # Repeat discovery because a busy device can miss a request.
+            for start in range(0, len(hosts), batch_size):
+                for host in hosts[start:start + batch_size]:
+                    try:
+                        sock.sendto(b"\x01discover", (host, 5555))
+                    except OSError:
+                        pass
+                listen(0.004)                               # Read replies between batches.
             listen(0.8)
     return found
 
@@ -5128,7 +5194,7 @@ def setup_owner(ips):
 
 
 def setup_describe(ip, test_pro=False):
-    """What one device says about itself, or None if nothing Twinkly answers at that address."""
+    """Read the information at one Twinkly address, or return None if no Twinkly device replies."""
     owner = setup_owner((ip,))
     return (owner.describe_twinkly if owner else describe_twinkly)(ip, test_pro)
 
@@ -5137,7 +5203,7 @@ def describe_twinkly(ip, test_pro):
     c = setup_controller(ip)
     try:
         with c.lock:
-            g = c._http("GET", "gestalt")                  # public, no session header
+            g = c._http("GET", "gestalt")                  # Public request without a session header.
             c.down = False
             # Searches can run while an effect plays. Only configure a wizard-owned
             # connection here. The live sender changes protocol only on setup_save.
@@ -5182,8 +5248,8 @@ def describe_twinkly(ip, test_pro):
     try:
         trial = test_pro and info["product"] == "TWPRO500WRLP" and not info["inUse"] and not info["scene"]
         if gen1:
-            # Some Gen 1 firmware hangs on /summary. Require an authenticated
-            # request before considering a missing map to be a supported case.
+            # Some Gen 1 firmware does not reply to /summary.
+            # Confirm a request with authentication before you treat a missing map as supported.
             c.call("GET", "led/mode")
             group = {}
         else:
@@ -5202,9 +5268,10 @@ def describe_twinkly(ip, test_pro):
 
 
 def setup_find(extra):
-    """Looks for lights: everything that answers the broadcast, the ones already in use, and any addresses typed in.
-    Returns the devices and the ways they can be used: each group made in the Twinkly app, and each device alone."""
-    each = POOL.submit(setup_ask_each, setup_neighbours())      # while the broadcast is out
+    """Find Twinkly devices from broadcast replies, current devices, and addresses from the page.
+    Return the devices, the groups from the Twinkly app, and the options for individual devices.
+    """
+    each = POOL.submit(setup_ask_each, setup_neighbours())      # Collect additional addresses during the broadcast wait.
     ips = setup_broadcast() | each.result() | {c.ip for c in CONTROLLERS if c.kind == "twinkly"} | {ip for ip in extra if home_address(ip)}
     futures = [POOL.submit(setup_describe, ip) for ip in sorted(ips)]
     devices = [d for d in (f.result() for f in futures) if d]
@@ -5216,7 +5283,7 @@ def setup_find(extra):
         if d["group"]:
             groups.setdefault(d["group"]["uid"], []).append(d)
     for uid, members in groups.items():
-        members.sort(key=lambda d: (not d["group"]["leader"], d["group"]["offset"]))     # the leader first, then in the group's own order
+        members.sort(key=lambda d: (not d["group"]["leader"], d["group"]["offset"]))     # Use the leader first, then the controller group order.
         size = max(d["group"]["size"] for d in members)
         choices.append({"kind": "group", "ips": [d["ip"] for d in members], "leds": sum(d["leds"] for d in members),
                         "expected": size, "complete": size == 0 or sum(d["leds"] for d in members) == size,
@@ -5232,7 +5299,7 @@ PRO_START = "/xled/v2/security/handshake/start"
 
 
 def pro_reply_shape(data):
-    """For a protobuf reply, keep only the sizes of its top-level byte fields, never their contents."""
+    """Keep the lengths of top-level byte fields in a protobuf reply. Discard their contents."""
     stream = io.BytesIO(data)
 
     def number():
@@ -5253,7 +5320,7 @@ def pro_reply_shape(data):
             if not 1 <= field <= 255 or len(sizes) >= 16:
                 return ""
             if kind == 0:
-                number()                     # skip a scalar without recording its value
+                number()                     # Omit scalar values.
             elif kind == 2:
                 length = number()
                 if length > len(data) - stream.tell():
@@ -5268,7 +5335,7 @@ def pro_reply_shape(data):
 
 
 def setup_pro_test(c, mode):
-    """Test the opening exchange only. Even a 200 is not a verified session."""
+    """Test the initial exchange only. HTTP 200 does not verify the session."""
     with c.lock:
         if c.token:
             return "A new session is available. Try again."
@@ -5284,7 +5351,7 @@ def setup_pro_test(c, mode):
                     if isinstance(version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,4}", version):
                         firmware = version
         except (ValueError, OSError, HTTPException):
-            pass                            # a missing firmware version should not stop the test
+            pass                            # Continue the test without a firmware version.
         finally:
             conn.close()
         note("%s TWPRO500WRLP: firmware %s, Compatibility Mode %s. Testing POST %s." %
@@ -5310,8 +5377,10 @@ def setup_pro_test(c, mode):
 
 
 def setup_read(ips, test_pro=False, allow_default=True):
-    """Reads everything needed to use these devices, in this order: what each is, its 3D map and how its string is
-    split. Read-only. Returns the settings and mapping that setup_save would store, plus a short report."""
+    """Read the identity, 3D map, and strand data for each device.
+    Return the configuration and map for setup_save, with a short report.
+    This function does not change the devices.
+    """
     if not ips or len(ips) > 16 or not all(home_address(ip) for ip in ips) or len(set(ips)) != len(ips):
         raise StudioError("Choose the lights to set up first.")
     owner = setup_owner(ips)
@@ -5331,7 +5400,7 @@ def read_twinkly(ips, test_pro, allow_default):
         d = setup_describe(ip, test_pro=test_pro and len(ips) == 1)
         if not d:
             raise StudioError("Nothing answered at %s. Check the lights are powered on and connected to WiFi." % ip)
-        # Group information is optional, but a refused sign-in would just be repeated for the map.
+        # Group data is optional. If sign-in failed, the map request would repeat it.
         if d.get("signInError"):
             message = "%s: %s" % (d["name"], d["signInError"])
             # Beta only. No test during searches, playback, group reads or map refreshes.
@@ -5376,7 +5445,7 @@ def read_twinkly(ips, test_pro, allow_default):
                 raise StudioError("%s lost its connection while reading strand details. Retry setup." % d["name"])
             parts = []
         if sum(n for _, n in parts) != d["leds"]:
-            parts = [(0, d["leds"])]                        # the device did not say: treat it as one piece
+            parts = [(0, d["leds"])]                        # Use a one-piece layout if the controller has no strand data.
         strings += [[offset + a, n] for a, n in parts]
         controllers.append({"name": d["name"], "ip": ip, "leds": d["leds"], "bytes": d["bytes"]})
         if d.get("hardware"):
@@ -5405,13 +5474,15 @@ def read_twinkly(ips, test_pro, allow_default):
             "layout": {"devices": devices, "ledCount": offset, "strings": strings, "coords": coords}}
 
 
-# ----- setting up lights that hang off a Hue bridge -----
-# The steps the wizard takes: find a bridge, be let in (its button has to be pressed), list its entertainment
-# areas, read the chosen one. Like the rest of the setup, this only reads: nothing on the bridge changes, apart
-# from the bridge adding this program to the list of apps it lets in.
+# Hue Bridge setup
+# The wizard discovers the bridge and pairs after a button press.
+# It lists entertainment areas and reads the selected area.
+# Pairing registers the application with the bridge.
 
 def known_address(address):
-    """True for a device address the wizard may use: a home-network address, or one of those and an area's id."""
+    """Return True for an address that the wizard can use.
+    Accept a private network address, with an optional entertainment area ID.
+    """
     if is_hue(address):
         ip, area = address.split("#", 1)
         return home_address(ip) and bool(re.match(r"^[0-9a-fA-F-]{8,40}$", area))
@@ -5419,7 +5490,7 @@ def known_address(address):
 
 
 def setup_hue_find(extra):
-    """Bridges on the network, and whether this server has been let in to each."""
+    """Find Hue bridges. Report whether the server has keys for each bridge."""
     ips = hue.find_bridges() | {ip for ip in extra if home_address(ip)}
     ips |= {c.bridge_ip for c in CONTROLLERS if c.kind == "hue"}
     found = [b for b in POOL.map(hue.bridge_info, sorted(ip for ip in ips if home_address(ip))) if b]
@@ -5430,7 +5501,7 @@ def setup_hue_find(extra):
 
 
 def setup_hue_pair(ip, replace=False):
-    """One try at being let in. {"paired": True} once the bridge's button has been pressed."""
+    """Try to pair with the bridge once. Return {"paired": True} if it accepts the pairing request."""
     if not home_address(ip):
         raise StudioError("That is not an address on your home network.")
     if not replace and SCENE["hue_keys"](ip):                # noqa: F821
@@ -5454,7 +5525,7 @@ def hue_bridge(ip):
 
 
 def setup_hue_areas(ip):
-    """The bridge's entertainment areas, with the lights in each."""
+    """Return the entertainment areas on the bridge and the lights in each area."""
     try:
         areas = hue_bridge(ip).areas()
     except hue.HueAuthorizationError:
@@ -5475,8 +5546,9 @@ def setup_hue_areas(ip):
 
 
 def setup_hue_read(ip, area_id):
-    """What setup_save needs for one entertainment area. Each channel is one light, placed where the Hue app has it:
-    across the room, up from the floor, and towards the front."""
+    """Prepare the setup data for one Hue entertainment area.
+    Use one light per channel. Keep its position from the Hue app across, up, and toward the front.
+    """
     try:
         area = next((a for a in hue_bridge(ip).areas() if a["id"] == area_id), None)
     except hue.HueError as e:
@@ -5491,48 +5563,49 @@ def setup_hue_read(ip, area_id):
             "layout": {"devices": [{"name": area["name"], "ip": address, "product": "Hue entertainment area", "leds": n, "offset": 0,
                                     "profile": "RGB", "frameRate": 25, "movieCapacity": 0}],
                        "ledCount": n, "strings": [[0, n]], "coords": coords,
-                       "tall": 2.0}}                       # (up is kept from 0 to 1 where across runs from -1 to 1: drawn twice as tall, the room's own shape)
+                       "tall": 2.0}}                       # Use height from 0 to 1 and x from -1 to 1. The viewer doubles height to preserve proportions.
 
 
-# ----- setting up a Govee light -----
-# A light does not say how many sections it has or how it is hung, so the wizard asks: the number of sections
-# becomes its number of lights here, and the shape gives each one a place.
+# Govee setup
+# The wizard asks for the section count and shape because the device does not give these values.
+# Use one position for each section unless an LED layout is available.
 
 GOVEE_SHAPES = ("line", "column", "ring", "frame", "spiral")
 
 
 def _h7076():
-    """Where the sections of the up-down wall light sit, as a map: the model in studio/models/govee-h7076.glb
-    divided by its height (0.26), depth turned round. Found on a real one in December 2026, by showing it
-    pictures of 36 colors and having someone at the light say what each part showed:
-      0        the large top light
-      1        the large bottom light
-      2 - 18   up the left strip, as you face the light
-      19 - 35  up the right strip
-    That is what a frame of 36 colors does. Given 35, the light shows the first on both large lights and the rest
-    on the strips; given fewer still, it stretches them over its sections; it ignores a frame of 37 or more."""
+    """Return the section positions for the H7076 wall light.
+    Use the model at studio/models/govee-h7076.glb. Divide coordinates by the height of 0.26 m.
+    Reverse the depth axis.
+    A hardware test in December 2026 identified this order for a frame of 36 colors.
+    0 is the top light. 1 is the bottom light. Sections 2 through 18 go up the left strip.
+    Sections 19 through 35 go up the right strip. Left and right are from the front.
+    With 35 colors, both large lights use the first color and the strips use the others.
+    With fewer colors, the device distributes them across its sections.
+    The device ignores frames with 37 or more colors.
+    """
     tall, side, deep, low, run = 0.26, 0.0658, 0.0147, 0.028, 0.206
     strip = [(low + run * (k + 0.5) / 17) / tall for k in range(17)]
     places = [(0.0, 0.99, 0.0), (0.0, 0.01, 0.0)] + [(-side / tall, y, deep / tall) for y in strip] + [(side / tall, y, deep / tall) for y in strip]
     return [round(v, 5) for p in places for v in p]
 
 
-# Govee lights whose make-up LED Studio knows, by model number: how many sections each takes and where they sit.
-# The wizard then has nothing to ask, and the Scene Builder draws the light's 3D model (studio/js/models.js).
+# The Govee model table supplies known section counts and positions.
+# For known models, the Scene Builder uses the corresponding model from studio/js/models.js.
 GOVEE_KNOWN = {
-    # gap: fed much faster than twelve frames a second, this light is too busy to answer anything else. Measured on a
-    # real one: at 12 a second it answered 11 questions of 12, at 15 ten, at 18 eight, at 20 four.
+    # Minimum interval from a hardware test.
+    # At 12, 15, 18, and 20 FPS, the light answered 11, 10, 8, and 4 of 12 requests, respectively.
     "H7076": {"what": "up-down wall light", "sections": 36, "strings": [[0, 1], [1, 1], [2, 17], [19, 17]], "coords": _h7076(), "gap": 0.083,
               "note": "Its large top light and its large bottom light are a section each; seventeen more run up each side strip."},
 }
 
 
 def leds_per_section(c):
-    """How many LEDs each light of a device really is: 6 for a strip of 240 LEDs driven as 40 sections, 1 for a
-    string where every bulb is its own light. Only where the model info database has both numbers and they
-    divide evenly."""
+    """Return the number of LEDs per section if the catalog counts give a whole-number ratio.
+    For 240 LEDs in 40 sections, return 6. For one section per bulb, return 1.
+    """
     make, model = model_of(c)
-    if 0 < getattr(c, "frame", 0) < c.leds:            # mapped LED by LED already (a net, permanent lights): each is one
+    if 0 < getattr(c, "frame", 0) < c.leds:            # This map has one position per LED.
         return 1
     try:
         leds, sections = int(catalog.fact(make, model, "leds") or 0), int(catalog.fact(make, model, "sections") or 0)
@@ -5540,34 +5613,37 @@ def leds_per_section(c):
         return 1
     if catalog.fact(make, model, "driven") != "sections" or leds <= 0 or sections <= 0 or leds % sections:
         return 1
-    if (getattr(c, "frame", 0) or c.leds) != sections:  # set up with some other number of sections: nothing is known of those
+    if (getattr(c, "frame", 0) or c.leds) != sections:  # No catalog data for this section count.
         return 1
     return leds // sections
 
 
 def has_shape(c):
-    """Is it a light with a shape of its own (a net over a shrub, a net on a wall) that it was mapped in? Such a
-    light is not a string to be bent in the Scene Builder."""
+    """Check if the map uses a fixed device shape, such as a net.
+    The Scene Builder can bend only strings without a fixed shape.
+    """
     make, model = model_of(c)
     return bool(catalog.layout(make, model)) and catalog.pixels(make, model) == c.leds
 
 
 def spacing_of(c):
-    """How far apart a device's lights are, in centimetres: known for its kind, or as it was told; 0 if neither."""
+    """Return the model or configured LED spacing in centimeters, or 0 if it is unknown."""
     make, model = model_of(c)
     return catalog.spacing_cm(make, model, lights_drawn(c)) or getattr(c, "spacing", 0) or 0
 
 
 def lights_drawn(c):
-    """How many lights a device's length is shared among: the sections it is sent, which for a strip cut short is
-    more than it now has; but every one of its LEDs for a light mapped LED by LED and sent fewer colors."""
+    """Return the number of positions that divide the device length.
+    For a cut strip, use the configured section count. For an LED map, count individual LEDs.
+    """
     frame = getattr(c, "frame", 0) or c.leds
     return c.leds if frame < c.leds else frame
 
 
 def model_of(c):
-    """A device's make and model, as the model info database files them: a Govee light's model number, a string of
-    fairy lights' product code (as its controller gave it when it was set up)."""
+    """Return the catalog manufacturer and model.
+    Use a Govee model number or the product code that the string controller gave during setup.
+    """
     if c.kind == "govee":
         return "govee", getattr(c, "sku", "") or ""
     if c.kind == "hue":
@@ -5587,8 +5663,9 @@ def device_to_edit(body):
 
 
 def device_spacing(body):
-    """Keeps how far apart one device's lights are (asked in the Scene Builder for a string set up before this
-    was asked). Only config.json changes; nothing is sent to the device."""
+    """Save the LED spacing in config.json without changing the device.
+    The Scene Builder asks for this value for strings without saved spacing.
+    """
     cm = tidy_spacing(body.get("spacing"))
     if cm is None:
         raise StudioError("Give the distance between lights in centimeters, from %s to %s." % SPACING_RANGE)
@@ -5600,7 +5677,7 @@ def device_spacing(body):
 
 
 def govee_places(shape, n):
-    """Where each of n sections sits for a shape: [x, up, z, ...], inside a box one unit high."""
+    """Return x, height, and z for each of n sections in a box one unit high."""
     coords = []
     for i in range(n):
         t = i / (n - 1) if n > 1 else 0.5
@@ -5609,10 +5686,10 @@ def govee_places(shape, n):
         elif shape == "ring":
             a = 2 * math.pi * i / n
             p = (0.5 * math.cos(a), 0.5 + 0.5 * math.sin(a), 0.0)
-        elif shape == "frame":                      # round a rectangle twice as wide as it is high, from the bottom left
+        elif shape == "frame":                      # Rectangle twice as wide as it is high, from the bottom-left corner.
             d = 6.0 * i / n
             p = (-1 + d, 0.0, 0.0) if d < 2 else (1.0, d - 2, 0.0) if d < 3 else (1 - (d - 3), 1.0, 0.0) if d < 5 else (-1.0, 1 - (d - 5), 0.0)
-        elif shape == "spiral":                     # wound round a cone, bottom to top
+        elif shape == "spiral":                     # Spiral around a cone from bottom to top.
             turns = max(2.0, n / 12.0)
             r = 0.6 * (1 - 0.85 * t)
             p = (r * math.cos(2 * math.pi * turns * t), t, r * math.sin(2 * math.pi * turns * t))
@@ -5622,10 +5699,9 @@ def govee_places(shape, n):
     return coords
 
 
-# Lights with a shape of their own that the model info database describes ("layout" in catalog.json): a net pulled
-# over a shrub (a dome of strands from a hub at the top), a net laid on a hedge or a wall (a grid of drops). Makers
-# do not publish the order the LEDs are wired in, so each shape has the likely orders, the database's guess first;
-# the Setup Wizard offers them, and stepping one section at a time along the real light shows which is right.
+# catalog.json specifies fixed layouts such as domes and grids.
+# The manufacturer does not supply the LED wiring order.
+# The wizard lists possible orders, with the catalog default first. Test sections on the light to find the order.
 GOVEE_ORDERS = {
     "dome": [("strands-snake-from-rim", "Strand by strand, zig-zag: up the first strand from the rim, down the next"),
              ("strands-snake-from-top", "Strand by strand, zig-zag: down the first strand from the top, up the next"),
@@ -5644,14 +5720,15 @@ GOVEE_ORDERS = {
 
 
 def govee_unit(sku):
-    """What the points a light is known by are called, in the Setup Wizard's words: a string's bulbs, permanent
-    lights' lights, anything else's LEDs."""
+    """Return the Setup Wizard unit for the device.
+    Use bulbs for strings, lights for permanent lights, and LEDs for other devices.
+    """
     kind = str(catalog.fact("govee", sku, "kind") or "")
     return "bulbs" if "string" in kind else "lights" if "permanent" in kind else "LEDs"
 
 
 def govee_orders(form):
-    """The orders a shape's LEDs may be wired in, the database's guess first: [{"id", "label"}]."""
+    """Return the possible wiring orders as {"id", "label"}, with the catalog order first."""
     choices = GOVEE_ORDERS.get((form or {}).get("shape"), [])
     first = (form or {}).get("order")
     choices = sorted(choices, key=lambda c: c[0] != first)
@@ -5659,11 +5736,12 @@ def govee_orders(form):
 
 
 def govee_shape_places(sku, order=None, found=None):
-    """Where each LED of a light with a shape of its own sits, in the order they are wired, as LED Studio keeps a
-    map (as a Twinkly map is): [x, up, z, ...] with x and z from -1 to 1 across its widest and up from 0 to 1, and
-    how tall it is to be drawn for that ("tall" in a layout), so that it keeps its real proportions. (None, None)
-    if the database has no shape for it. `order`: one of the usual orders by name (wiring.py); `found`: the wiring
-    found on the real light (a list of spots), which goes before any name."""
+    """Return coordinates in wiring order and the display height for the device shape.
+    Use the Twinkly map format: x, height, and z. At the widest point, x and z range from -1 to 1.
+    Height ranges from 0 to 1. The display height keeps the device proportions.
+    Return (None, None) if the catalog has no shape.
+    Use found for the order from a hardware test, or order for a named order from wiring.py.
+    """
     form = catalog.layout("govee", sku)
     if not form:
         return None, None
@@ -5673,8 +5751,8 @@ def govee_shape_places(sku, order=None, found=None):
     else:
         run = wiring.named(form, order) or wiring.named(form, govee_orders(form)[0]["id"])
     places = [spots[i] for i in run]
-    # Standing on its base, centred across and in depth (as LED Studio's views look at the middle), its widest
-    # reaching from -1 to 1 and its height from 0 to 1; "tall" says how much higher than that to draw it.
+    # Center the shape on the x and z axes with its base at height 0.
+    # The widest dimension ranges from -1 to 1. Height ranges from 0 to 1. "tall" sets the display height.
     low = min(p[1] for p in places)
     high = (max(p[1] for p in places) - low) or 1.0
     xs, zs = [p[0] for p in places], [p[2] for p in places]
@@ -5685,7 +5763,7 @@ def govee_shape_places(sku, order=None, found=None):
 
 
 def setup_govee_find(extra):
-    """Govee lights that answer the search, and any at addresses typed in."""
+    """Find Govee lights that reply to discovery. Include replies at specified addresses."""
     try:
         found = govee.search(also=[ip for ip in extra if home_address(ip)])
     except govee.GoveeError as e:
@@ -5696,7 +5774,7 @@ def setup_govee_find(extra):
             continue
         mine = next((c for c in CONTROLLERS if c.ip == ip), None)
         known = GOVEE_KNOWN.get(d["sku"])
-        # A light the database knows LED by LED: drawn with every one of them, in its own shape if it has one.
+        # Draw each catalog LED at its position in the fixed shape, if available.
         pixels = 0 if known else catalog.pixels("govee", d["sku"])
         form = catalog.layout("govee", d["sku"]) if pixels else None
         devices.append({"ip": ip, "sku": d["sku"], "name": mine.name if mine else ("Govee " + d["sku"]).strip(), "inUse": bool(mine),
@@ -5705,11 +5783,11 @@ def setup_govee_find(extra):
                         "shaped": {"shape": form["shape"], "orders": govee_orders(form)} if form else None,
                         "known": {"what": known["what"], "sections": known["sections"], "note": known["note"]} if known else None,
                         "spacing": catalog.spacing_cm("govee", d["sku"], lights_drawn(mine) if mine else (pixels or catalog.fixed_sections("govee", d["sku"]))) or (getattr(mine, "spacing", 0) if mine else 0),
-                        "fixed": catalog.fixed_sections("govee", d["sku"]),       # it takes this many sections and no other number: nothing to choose
-                        "tries": catalog.tries("govee", d["sku"], govee.MOST),    # numbers of sections worth trying, likeliest first
-                        "live": catalog.fact("govee", d["sku"], "live"),          # False: its maker does not list it for live colors
+                        "fixed": catalog.fixed_sections("govee", d["sku"]),       # The device accepts only this section count.
+                        "tries": catalog.tries("govee", d["sku"], govee.MOST),    # Candidate section counts, in test order.
+                        "live": catalog.fact("govee", d["sku"], "live"),          # False if the manufacturer does not list live color support.
                         "product": catalog.fact("govee", d["sku"], "name") or "",
-                        "gapKnown": catalog.knows_spacing("govee", d["sku"]) or bool(form),      # nothing to ask: it follows from the strip's length, or the light has a shape of its own
+                        "gapKnown": catalog.knows_spacing("govee", d["sku"]) or bool(form),      # Calculate spacing from the strip length or use the fixed shape.
                         "sections": catalog.usual_sections("govee", d["sku"]) or (catalog.tries("govee", d["sku"], govee.MOST) or [20])[0],
                         "leds": mine.leds if mine else 0, "scene": SCENE["name"]() if mine else SCENE["used_by"](ip)})      # noqa: F821
     note("Looking for Govee lights: %d answered: %s" % (len(devices), "; ".join("%s at %s" % (d["sku"] or "a light", d["ip"]) for d in devices) or "none"))
@@ -5717,7 +5795,7 @@ def setup_govee_find(extra):
 
 
 def setup_govee_read(body):
-    """What setup_save needs for one Govee light: the sections and shape the wizard was given."""
+    """Prepare setup data for a Govee light with the sections and shape from the wizard."""
     ip, shape = str(body.get("ip") or ""), str(body.get("shape") or "line")
     try:
         n = int(body.get("sections"))
@@ -5725,26 +5803,25 @@ def setup_govee_read(body):
         n = 0
     sku = re.sub(r"[^A-Za-z0-9-]", "", str(body.get("sku") or ""))[:20]
     known = GOVEE_KNOWN.get(sku)
-    if known:                                           # a light whose make-up is known: nothing to be told
+    if known:                                           # Use the known model layout.
         n, shape = known["sections"], "line"
-    elif catalog.fixed_sections("govee", sku):          # a strip that takes one number of sections and ignores any other
+    elif catalog.fixed_sections("govee", sku):          # The strip accepts only one section count.
         n = catalog.fixed_sections("govee", sku)
-    # A strip that has been cut short: `last` is the last section that is still there (found in the wizard by
-    # stepping a light along it). Only those are mapped; the light is still sent all of them.
+    # For a cut strip, last is the last section found in the wizard test.
+    # Map only the remaining sections. Send all sections in each frame.
     try:
         seen = int(body.get("last") or 0)
     except (TypeError, ValueError):
         seen = 0
     seen = seen if not known and 1 <= seen < n else n
-    # A light the database knows LED by LED (a net, a string of bulbs): every LED is mapped and drawn, in its own
-    # shape if it has one, and each of the `n` colors it is sent goes to an even run of them. Such a light cannot be
-    # cut, so there is no last light to find.
+    # Map and draw each LED in a known layout.
+    # Divide the LEDs into even runs for the n colors. These lights cannot be cut.
     pixels = 0 if known else catalog.pixels("govee", sku)
     if pixels and not 1 <= n <= pixels:
-        pixels = 0                                      # more sections than it has LEDs: laid out as before
+        pixels = 0                                      # Use the earlier layout method if sections exceed the LED count.
     form = catalog.layout("govee", sku) if pixels else None
     order = str(body.get("order") or "")
-    found = body.get("wiring") if form else None        # the wiring found on the real light ("Find the order on the light")
+    found = body.get("wiring") if form else None        # Wiring order from the Find the order on the light procedure.
     if found is not None and not wiring.sound(found, pixels):
         raise StudioError("The order found on the light does not hold together. Find it again.")
     if pixels:
@@ -5762,14 +5839,14 @@ def setup_govee_read(body):
     if how is None:
         raise StudioError("That light is not answering. Check it is switched on, and that LAN Control is on for it in the Govee Home app.")
     name = " ".join(str(body.get("name") or "").split())[:60] or ("Govee " + sku).strip()
-    # How far apart its lights are: known for its kind, else as the wizard was told (a light with a shape of its
-    # own, such as the wall light, has no use for it).
+    # Use catalog spacing or the value from the wizard.
+    # Models with fixed shapes, such as the wall light, do not use this value.
     spacing = 0 if form else catalog.spacing_cm("govee", sku, seen if pixels else n) or tidy_spacing(body.get("spacing")) or 0
     if not known and not form and not spacing and not catalog.knows_spacing("govee", sku):
         raise StudioError("Give the distance between its lights in centimeters, from %s to %s." % SPACING_RANGE)
     device = {"name": name, "ip": ip, "leds": seen, "bytes": 3, "kind": "govee", "sku": sku, "spacing": spacing}
     if seen != n:
-        device["frame"] = n                             # more than it has (a cut strip) or fewer (a run of LEDs to each)
+        device["frame"] = n                             # Frame count can exceed the remaining sections of a cut strip or group multiple LEDs per color.
     tall = None
     if known:
         coords = known["coords"]
@@ -5781,17 +5858,17 @@ def setup_govee_read(body):
                            "profile": "RGB", "frameRate": 20, "movieCapacity": 0}],
               "ledCount": seen, "strings": known["strings"] if known else [[0, seen]], "coords": coords}
     if tall:
-        layout["tall"] = tall                           # drawn as tall as it really is for its width, not as a tree
+        layout["tall"] = tall                           # Use the ratio of physical height to width.
     return {"controllers": [device],
             "report": [{"name": name, "leds": seen, "strands": 1, "source": "govee", "mapped3d": True}],
             "layout": layout}
 
 
-# ---------- finding the last light of a strip that has been cut short ----------
-# The wizard lights one section at a time, white on dim blue, and the person at the strip steps it along until
-# the white one is the last light they have. Only what playing an effect sends: ask how the light is set, switch
-# it on, the frame-by-frame mode, colors. The light is handed back when the wizard says so, and by itself two
-# minutes after the last step.
+# Last section of a cut strip
+# The wizard sets one section to white and the other sections to dim blue.
+# Move the white section until it reaches the last section on the strip.
+# The server reads status, turns on the light, sets frame-by-frame mode, and sends colors.
+# It releases the light on request or two minutes after the last step.
 STEPPING = {"ip": None, "was_on": True, "until": 0.0, "frame": None, "watch": None, "lock": threading.Lock()}
 
 
@@ -5833,14 +5910,14 @@ def step_watch():
                 step_release()
                 STEPPING["watch"] = None
                 return
-            try:                                        # the light leaves the mode a while after the colors stop coming
+            try:                                        # The device leaves live mode after frames stop.
                 govee.command(STEPPING["ip"], "razer", {"pt": base64.b64encode(STEPPING["frame"]).decode("ascii")})
             except govee.GoveeError:
                 pass
 
 
 def setup_govee_step(body):
-    """Lights section `k` of `sections` white on one Govee light (the rest dim blue), or hands the light back."""
+    """Set section k of sections to white and the other sections to dim blue, or release the light."""
     ip = str(body.get("ip") or "")
     owner = str(body.get("owner") or "")[:64]
     with SETUP_LOCK, ACTION, STEPPING["lock"]:
@@ -5911,23 +5988,23 @@ def setup_govee_step(body):
             if isinstance(e, govee.GoveeError):
                 raise StudioError(str(e)) from e
             raise
-    # mode False: the light heard, and says it is not showing what it is sent (LAN Control off is the usual reason)
+    # False means the light confirms that live mode is off. The usual cause is disabled LAN Control.
     return {"k": k, "sections": n, "showing": mode is not False}
 
 
 def step_as_app(ip, n, k, how, dark):
-    """Lights section `k` of `n` white (the rest dim blue) the way the Govee Home app colors sections: its own
-    packets (govee.app_mask, govee.app_list), carried by the "ptReal" command. The light is not put in the
-    frame-by-frame mode, so there is nothing to hand back; it stays as it is left, as after using the app.
-    (Called with the stepping lock held. Read from the app's code in December 2026 and not yet tried on a real
-    light: whether a light takes these over the home network, and how it counts its sections, is for the person
-    watching it to see.)"""
+    """Set section k of n to white and the other sections to dim blue.
+    Send the Govee Home packet format with govee.app_mask or govee.app_list and the "ptReal" command.
+    The light stays in its current mode and keeps the last colors.
+    Hold the step lock when you call this function.
+    The packet format comes from the December 2026 app inspection. Hardware behavior is unconfirmed.
+    """
     most = 32 if how == "mask" else 255
     if n > most:
         raise StudioError("This way of lighting takes at most %d sections." % most)
     try:
         if STEPPING["ip"]:
-            step_release()                              # it was being stepped along with live colors: handed back first
+            step_release()                              # Release the temporary live stream for the section test.
         if govee.how_set(ip) is None:
             raise StudioError("That light is not answering. Check it is switched on, and that LAN Control is on for it in the Govee Home app.")
         govee.command(ip, "turn", {"value": 1})
@@ -5946,9 +6023,11 @@ def step_as_app(ip, n, k, how, dark):
 
 
 def setup_govee_order(body):
-    """Finding the order a shaped light's LEDs are wired in, with someone watching the real light: the wizard
-    lights one color of a frame at a time (setup_govee_step) and is told where on the light that was. This works
-    out, from those clicks, which usual wiring it is and which color to light next (wiring.solve). Sends nothing."""
+    """Identify the wiring order of a shaped light from the user's LED selections.
+    The wizard calls setup_govee_step to show one frame color at a time.
+    wiring.solve uses the selected positions to find the order and the next color to show.
+    This function does not send requests to the light.
+    """
     sku = re.sub(r"[^A-Za-z0-9-]", "", str(body.get("sku") or ""))[:20]
     form = catalog.layout("govee", sku)
     if not form:
@@ -5970,7 +6049,7 @@ def setup_govee_order(body):
 
 
 def setup_parts(body):
-    """The controllers and the layout in what the wizard wants saved, or None if it does not hold together."""
+    """Return the controllers and layout from the setup request, or None if the data is invalid."""
     try:
         wanted, layout = body["controllers"], body["layout"]
         controllers = []
@@ -5978,14 +6057,14 @@ def setup_parts(body):
             item = {"name": str(c["name"])[:60] or c["ip"], "ip": c["ip"], "leds": int(c["leds"]), "bytes": int(c["bytes"])}
             if not 1 <= item["leds"] <= 5000:
                 return None
-            if is_hue(c["ip"]):                         # an entertainment area: its channel ids come along, or are kept
+            if is_hue(c["ip"]):                         # Use supplied Hue channel IDs or keep the previous IDs.
                 known = next((k for k in CONTROLLERS if k.ip == c["ip"] and k.kind == "hue"), None)
                 given = c.get("channels") if isinstance(c.get("channels"), list) else None
                 channels = [int(x) for x in (given or (known.channels if known else range(item["leds"])))]
                 if len(channels) != item["leds"] or any(not 0 <= x <= 255 for x in channels):
                     return None
                 item.update(kind="hue", bytes=3, channels=channels)
-            else:                                       # a Govee light: said to be one, or already set up as one
+            else:                                       # A Govee type from the request or saved setup.
                 known = next((k for k in CONTROLLERS if k.ip == c["ip"]), None)
                 if c.get("kind") == "govee" or (c.get("kind") is None and known is not None and known.kind == "govee"):
                     sku = re.sub(r"[^A-Za-z0-9-]", "", str(c.get("sku") or (known.sku if known is not None and known.kind == "govee" else "")))[:20]
@@ -5993,20 +6072,20 @@ def setup_parts(body):
                     if not 1 <= item["leds"] <= max(govee.MOST, sure, pixels):
                         return None
                     item.update(kind="govee", bytes=3, sku=sku)
-                    # (kept from the light as it is set up only if it is being saved again unchanged: a light set up
-                    # afresh says for itself how many it is sent)
+                    # Keep saved frame values only if setup is unchanged.
+                    # A new setup supplies the new frame count.
                     same = known is not None and known.kind == "govee" and known.leds == item["leds"]
                     frame = int(c.get("frame") or (getattr(known, "frame", 0) if same else 0) or 0)
-                    if frame > item["leds"]:            # a strip cut short: how many sections it is still sent
+                    if frame > item["leds"]:            # Full frame section count for a cut strip.
                         if frame > max(govee.MOST, sure):
                             return None
                         item["frame"] = frame
-                    elif 0 < frame < item["leds"]:      # mapped LED by LED, sent fewer colors: a run of LEDs to each
+                    elif 0 < frame < item["leds"]:      # An LED map can assign one color to a range of LEDs.
                         if item["leds"] != pixels or frame > max(govee.MOST, sure):
                             return None
                         item["frame"] = frame
                     elif item["leds"] > max(govee.MOST, sure):
-                        return None                     # every LED its own color: never more than a frame may hold
+                        return None                     # Use one color per LED up to the maximum frame size.
             known = next((k for k in CONTROLLERS if k.ip == c["ip"]), None)
             if not item.get("kind"):
                 if c.get("hardware"):
@@ -6027,11 +6106,11 @@ def setup_parts(body):
                 product = str(layout["devices"][len(controllers)].get("product") or "").strip().upper()
                 verified = getattr(known, "empty_verify", False)
                 if (product == "TWPRO500WRLP" or (not product and verified)) and c.get("emptyVerify", verified) is True:
-                    item["emptyVerify"] = True          # only the format, never the session
+                    item["emptyVerify"] = True          # Copy the protocol format only.
             if known is not None and getattr(known, "uid", ""):
-                item["uid"] = known.uid                 # the device's own name, found earlier: kept
+                item["uid"] = known.uid                 # Keep the device identity from discovery.
             spacing = tidy_spacing(c.get("spacing")) or (getattr(known, "spacing", 0) if known is not None else 0)
-            if spacing:                                 # the distance between its lights, as it was told: kept
+            if spacing:                                 # Keep the configured LED spacing.
                 item["spacing"] = spacing
             controllers.append(item)
         total = sum(c["leds"] for c in controllers)
@@ -6048,8 +6127,9 @@ def setup_parts(body):
 
 
 def setup_save(body, register=None):
-    """Stores the chosen lights and their mapping as this server's setup, and starts using them straight away.
-    The files it replaces are kept in setup-backups/ and layout-backups/. Nothing is sent to the lights."""
+    """Save and activate the selected devices and map.
+    Make backups in setup-backups/ and layout-backups/. Do not send data to the lights.
+    """
     global CONFIG, CONTROLLERS, FRAME_SIZES, QUEUES, TREE
     parts = setup_parts(body)
     if parts is None:
@@ -6059,7 +6139,7 @@ def setup_save(body, register=None):
                           "offset": int(d.get("offset", 0)), "profile": "RGBW" if str(d.get("profile")) == "RGBW" else "RGB",
                           "frameRate": float(d.get("frameRate") or 12), "movieCapacity": int(d.get("movieCapacity") or 0)} for d in layout["devices"]],
              "ledCount": total, "strings": [[int(s[0]), int(s[1])] for s in layout["strings"]], "coords": layout["coords"]}
-    tall = layout.get("tall")                               # a map that was made flat: the height it had (LED Studio's own note)
+    tall = layout.get("tall")                               # Keep the original height for a map that was made flat.
     if isinstance(tall, (int, float)) and not isinstance(tall, bool) and 0.02 <= tall <= 6:
         clean["tall"] = round(float(tall), 4)
     clean["from"], clean["read"] = "controller", time.strftime("%Y-%m-%d %H:%M")
@@ -6133,13 +6213,13 @@ def setup_save(body, register=None):
             files.append((map_destination(map_from(alternate)),
                           json.dumps(alternate, separators=(",", ":")).encode()))
         install_design(files, register)
-        STREAMER.stop()                                     # whatever was streaming was made for the old setup
+        STREAMER.stop()                                     # The active stream uses the previous configuration.
         PREVIEW["design"] = None
         BORROWED.clear()
         CONFIG = config
         old.update({ip: c for ip, c in SETUP_SIGNINS.items() if ip not in old})
         fresh = []
-        for c in controllers:                               # keep the sign-in each device already has
+        for c in controllers:                               # Reuse each controller's existing session.
             k = make_controller(c)
             if c["ip"] in old and k.kind == "twinkly":
                 source = old[c["ip"]]
@@ -6156,9 +6236,9 @@ def setup_save(body, register=None):
 
 
 def rename_device(body):
-    """Gives one of this scene's devices a name of your own, which LED Studio and the Remote then show.
-    Only this server's own files change (config.json, and the name kept beside the map in layout.json).
-    Nothing is sent to the device: it keeps whatever name it has in its own app."""
+    """Set the name that Studio and the Remote show for this device.
+    Update config.json and layout.json. The name in the manufacturer app stays the same.
+    """
     global CONFIG, TREE
     name = " ".join(str(body.get("name") or "").split())[:40]
     if not name:
@@ -6179,7 +6259,7 @@ def rename_device(body):
                 layout["devices"][at]["name"] = name
                 files.append((LAYOUT, json.dumps(layout, separators=(",", ":"))))
         except (OSError, ValueError, KeyError, TypeError):
-            pass                                            # no map yet: the name is still kept in config.json
+            pass                                            # With no map, save the name in config.json only.
         install_design([(path, content.encode()) for path, content in files])
         CONFIG = config
         target.name = name
@@ -6188,8 +6268,9 @@ def rename_device(body):
 
 
 def report():
-    """This scene, for the problem report: its devices as they were set up and as they describe themselves just
-    now, and what it is doing. It only asks each device what it is, the same question the Setup Wizard asks."""
+    """Report the scene setup, current device information, and playback state.
+    Use the same read-only device query as the Setup Wizard.
+    """
     def says(c):
         return c.describe()
     jobs = [(c, POOL.submit(says, c)) for c in list(CONTROLLERS)]
@@ -6243,7 +6324,9 @@ def report_feed():
 
 
 def report_memory():
-    """What this scene remembers between runs (never a PIN: those are the server's, not a scene's)."""
+    """Return the scene settings that stay after restart.
+    PINs are server settings and are absent from the scene data.
+    """
     memory = recall()
     out = ["remembered: " + "; ".join("%s: %s" % (k, logbook.safe(memory[k], 200)) for k in sorted(memory) if k not in ("pin", "sessions", "favorites", "hidden", "schedule", "playlist"))]
     out.append("favorites: %d; hidden: %d; playlist: %s; timers: %s" % (
@@ -6270,7 +6353,7 @@ def report_map():
 
 
 def report_library(most=40):
-    """The designs on this scene's mobile view: how many were drawn for which map, and the first of them."""
+    """Report the scene's Remote library. Include the count by map and the first entries."""
     designs = library_designs()
     out = ["designs on the mobile view: %d" % len(designs)]
     marks = {}
@@ -6298,8 +6381,9 @@ def setup_status():
 
 
 def apply_action(path, body, current=None):
-    """Does what one request from the mobile view asks. Returns the problems it met (usually none), or None if
-    the request makes no sense. Timers use it too, and server.py calls it to repeat an action on synced scenes."""
+    """Apply a Remote action. Return errors, or None if the request is invalid.
+    Timers and server.py also use this function for sync group actions.
+    """
     if path == "/api/play" and isinstance(body.get("id"), str) and DESIGN_ID.match(body["id"]):
         if "library" in body and not isinstance(body["library"], bool):
             return None
@@ -6339,7 +6423,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, status, body, content_type="application/json; charset=utf-8", cache="no-store", policy=None):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
-        if status >= 400:                               # a refusal or a failure: note it, with the words that were sent
+        if status >= 400:                               # Log the refusal or failure with the response message.
             note("Answered %d to %s %s from %s: %s" % (status, self.command, re.sub(r"[^ -~]+", " ", self.path)[:200], self.client_address[0],
                                                        re.sub(r"[^ -~]+", " ", data[:300].decode("utf-8", "replace"))), detail=status == 404 and self.command == "GET")
         self.send_response(status)
@@ -6352,29 +6436,31 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _target(self, prefix):
-        """The design id in an address such as /api/preview/<id>?..., and its query, or (None, {})."""
+        """Return the design ID and query from a URL such as /api/preview/<id>.
+        Return (None, {}) if the URL has no design ID.
+        """
         parts = urllib.parse.urlsplit(self.path)
         uid = parts.path[len(prefix):]
         if not DESIGN_ID.match(uid):
             return None, {}
         return uid.upper(), urllib.parse.parse_qs(parts.query)
 
-    # ----- LED Studio, under /studio/ -----
+    # Studio routes under /studio/
 
     def _text(self, status, text):
         self._send(status, text.encode("utf-8"), "text/plain; charset=utf-8")
 
     def _studio(self):
-        """The part of the address after /studio/, and its query."""
+        """Return the URL path after /studio/ and the query parameters."""
         parts = urllib.parse.urlsplit(self.path)
         return urllib.parse.unquote(parts.path)[len("/studio/"):], urllib.parse.parse_qs(parts.query)
 
     def _studio_file(self, sub):
-        if sub == "data/layout.json":                   # the studio and the remote share one mapping
+        if sub == "data/layout.json":                   # Shared map for Studio and the Remote.
             base, full = os.path.dirname(os.path.abspath(LAYOUT)), LAYOUT
-        elif sub.startswith("runtime/"):                # and one copy of the script library
+        elif sub.startswith("runtime/"):                # Shared script library.
             base, full = os.path.join(HERE, "runtime"), os.path.join(HERE, *sub.split("/"))
-        elif sub.startswith("my-effects/"):             # in a container this folder is a link into the data folder
+        elif sub.startswith("my-effects/"):             # In a container, this link points into the data folder.
             base, full = MY_EFFECTS, os.path.join(STUDIO, *sub.split("/"))
         else:
             base, full = STUDIO, os.path.join(STUDIO, *(sub or "index.html").split("/"))
@@ -6389,7 +6475,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, f.read(), MIME.get(os.path.splitext(full)[1].lower(), "application/octet-stream"))
 
     def studio_get(self):
-        if urllib.parse.urlsplit(self.path).path == "/studio":      # the page's own addresses need the closing slash
+        if urllib.parse.urlsplit(self.path).path == "/studio":      # Relative URLs require the final slash.
             self.send_response(301)
             self.send_header("Location", "/studio/")
             self.send_header("Content-Length", "0")
@@ -6431,7 +6517,7 @@ class Handler(BaseHTTPRequestHandler):
             self._text(502, str(e))
 
     def studio_write(self):
-        origin = self.headers.get("Origin")             # changes are only accepted from the studio's own page
+        origin = self.headers.get("Origin")             # Accept changes only from the Studio page.
         if origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
             self._text(403, "Forbidden")
             return
@@ -6589,7 +6675,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._text(404, "Not found")
         except (StudioError, ControllerError) as e:
             if sub.startswith("api/layout/"):
-                self._send(400, {"error": str(e)})          # the mapping tools read their errors this way
+                self._send(400, {"error": str(e)})          # Send errors in the format that the mapping tools read.
             else:
                 self._text(502, str(e))
 
@@ -6641,7 +6727,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 self._send(404, {"error": "Not found"})
         elif self.path.startswith("/api/design/"):
-            # everything the page needs to edit one design: its script and the settings it was last saved with
+            # Send the design script and last saved settings to the editor.
             uid, _ = self._target("/api/design/")
             design = read_design(uid)
             self._send(200 if design else 404, design or {"error": "That design cannot be edited here."})
@@ -6652,13 +6738,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, {"error": "No preview"})
                 return
             with open(path, "rb") as f:
-                # the page asks with ?v=<version>, so a changed preview gets a new address
+                # A change to the preview version gives a new URL through ?v=<version>.
                 self._send(200, f.read(), cache="public, max-age=604800")
         else:
             self._send(404, {"error": "Not found"})
 
     def _upload(self, limit):
-        ready = getattr(self, "body_read", None)          # server.py read it already, to decide which scene it is for
+        ready = getattr(self, "body_read", None)          # server.py read the body while it selected the scene.
         if ready is not None:
             self.body_read = None
             return ready if 0 < len(ready) <= limit else None
@@ -6720,10 +6806,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, {"saved": uid})
             return
-        if self.path == "/api/redraw":                  # a page about to draw a design again for a new map
+        if self.path == "/api/redraw":                  # The page asks to claim a render for the new map.
             self._claim()
             return
-        # Mapping the lights with the phone's camera.
+        # Camera mapping.
         mapping = {"/api/map/flash": map_flash, "/api/map/pass": map_pass, "/api/map/show": map_show,
                    "/api/map/save": map_save, "/api/map/shape": map_shape}
         if self.path in mapping:
@@ -6794,7 +6880,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"saved": uid})
             return
         try:
-            ready = getattr(self, "body_read", None)    # server.py read it already, to pass it to the scenes in sync
+            ready = getattr(self, "body_read", None)    # server.py already read the body for sync group dispatch.
             body = json.loads((ready if ready is not None else self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 16384))) or b"{}")
         except ValueError:
             body = None
@@ -6810,22 +6896,22 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, state)
 
     def send_response(self, code, message=None):
-        self.status_sent = code                         # for the request's line in the detailed log (server.py, route())
+        self.status_sent = code                         # Data for the detailed request log in server.py route().
         BaseHTTPRequestHandler.send_response(self, code, message)
 
     def log_message(self, fmt, *args):
-        # Every change asked of the scene is noted (never what was sent with it). With detailed logging on, the
-        # front server writes a fuller line for every request instead.
+        # Log each scene change without the request body.
+        # In Detailed logging mode, the front server logs each request.
         if not logbook.STATE["detail"] and self.command in ("POST", "PUT", "DELETE"):
             note("%s %s" % (self.client_address[0], logbook.safe_path(fmt % args)), where="request")
 
 
 def resume():
-    """An off Twinkly leader only resumes if this server turned it off to protect exclusions."""
+    """Resume an off Twinkly leader only if this server set it to off to enforce exclusions."""
     memory, setup = recall(), CONTROLLERS
     masked = memory.get("resumeMasked")
     if masked:
-        remember_background(resumeMasked=None)     # good for this startup only
+        remember_background(resumeMasked=None)     # Use this value only for the current startup.
     # An explicit stop includes handing the lights to the Twinkly app. Older
     # installations with no playback flag still use the controller's mode.
     if not setup or memory.get("playing") is False:
@@ -6836,8 +6922,8 @@ def resume():
     time.sleep(3)
     try:
         lead = setup[0]
-        # A string's controller says whether it is still showing something. A Hue bridge or a Govee light is its
-        # owner's again the moment the feed stops, so for those it is whether a design was left playing.
+        # A Twinkly controller gives its playback mode.
+        # Hue and Govee return control to the user after streaming, so read the saved playback state.
         mode = lead.mode() if lead.kind == "twinkly" else None
         pl = playlist_to_resume()
         with ACTION:
@@ -6858,18 +6944,17 @@ def resume():
         pass
 
 
-# Effects that came with LED Studio under another name. An install from before the change still has the old
-# file and the old design; left alone, both names would show. The old file goes only if it is the stock one.
+# Migrate old names for bundled effects.
+# An old installation can have the earlier file and design. Remove the file only if it is the bundled version.
 RENAMED_EFFECTS = {"Colo" + "ur Tide": "Color Tide"}
 
 
-# ---------- effects that were deleted stay deleted ----------
-# Updating LED Studio adds the effects that come with it wherever they are missing, so that new ones arrive. An
-# effect its owner deleted is missing too, and would come back with every update. So each deletion made in LED
-# Studio is noted in a small file beside the effects (my-effects/.deleted, a name to a line). The Windows setup
-# program reads it and leaves those out; after an update done any other way (unpacking the download over the old
-# one), the ones that were put back are taken away again here, when the server starts. Saving an effect under such
-# a name, or restoring a backup that holds it, takes the name off the list.
+# Deleted bundled effects
+# An update can restore absent bundled effects.
+# Studio writes each deleted effect name on one line in my-effects/.deleted.
+# The Windows installer does not copy effects on this list.
+# After other updates, startup removes restored effects on the list.
+# A save or a backup restore removes the name from the list.
 DELETED = os.path.join(MY_EFFECTS, ".deleted")
 DELETED_LOCK = SCENE.get("effects_lock", threading.RLock())
 
@@ -6897,7 +6982,7 @@ def deleted_effects():
 
 
 def note_deleted(name, gone=True):
-    """Notes that an effect was deleted by its owner (gone), or that there is one of that name again."""
+    """Record an effect deletion or clear the deletion if the effect exists again."""
     name = name.strip()
     with DELETED_LOCK:
         names = [n for n in deleted_effects() if n.lower() != name.lower()]
@@ -6912,7 +6997,7 @@ def note_deleted(name, gone=True):
 
 
 def tidy_deleted():
-    """Takes away again any effect its owner had deleted that an update has put back."""
+    """Remove effects that an update restored after a user deleted them."""
     for name in deleted_effects():
         path = os.path.join(MY_EFFECTS, name + ".js")
         try:
@@ -6925,9 +7010,10 @@ def tidy_deleted():
 
 
 def tidy_renamed():
-    """Takes an effect that came under an old name over to its new one: the old file goes (if it is the stock
-    one), and what the mobile view had for it (the design, its settings, its place among the favorites, in the
-    playlist and on timers, and whether it was the one playing) carries on under the new name."""
+    """Migrate a bundled effect to its new name. Remove the old file if it is the bundled copy.
+    Keep the Remote design, settings, favorites, playlist entries, and timers under the new name.
+    Keep the current playback if it uses this design.
+    """
     for was, now in RENAMED_EFFECTS.items():
         old, new = os.path.join(MY_EFFECTS, was + ".js"), os.path.join(MY_EFFECTS, now + ".js")
         if not os.path.isfile(new):
@@ -6937,7 +7023,7 @@ def tidy_renamed():
                 with open(old, encoding="utf-8") as a, open(new, encoding="utf-8") as b:
                     same = a.read().replace("olour", "olor").split() == b.read().split()
                 if not same:
-                    continue                        # edited by its owner: it stays, under its old name
+                    continue                        # Keep a user-edited file under its old name.
                 os.remove(old)
             move_design(was, now)
         except (OSError, ValueError, TypeError, AttributeError):
@@ -6945,7 +7031,7 @@ def tidy_renamed():
 
 
 def repair_renamed(meta, uid):
-    """Early migrations changed the filename and display name but left the old id inside the file."""
+    """Correct the design ID that an earlier migration kept inside a renamed file."""
     if isinstance(meta, dict) and meta.get("id") != uid:
         for was, now in RENAMED_EFFECTS.items():
             if uid == design_id(now) and meta.get("id") == design_id(was) and meta.get("name") in (was, now):
@@ -6955,8 +7041,9 @@ def repair_renamed(meta, uid):
 
 
 def move_design(was, now):
-    """A design on the mobile view goes on under another name. Its id comes from its name, so its files are moved
-    to the new id and everything that points at the old id is pointed at the new one."""
+    """Rename a Remote design. The name gives the design ID.
+    Move its files to the new ID and update references to the previous ID.
+    """
     old, new = design_id(was), design_id(now)
     kinds = [(LIBRARY, ext) for ext in (".bin", ".json", ".js", ".settings")] + [(PREVIEWS, ".json")]
     moving = os.path.exists(os.path.join(LIBRARY, old + ".bin"))
@@ -7002,7 +7089,7 @@ def move_design(was, now):
 
 
 def start():
-    """Called by server.py once this scene's engine is loaded."""
+    """Start the scene engine after server.py loads it."""
     global CLOCK_THREAD
     tidy_renamed()
     tidy_deleted()
@@ -7019,7 +7106,7 @@ def start():
                 c.put_back_after_a_crash()
 
     def carry_on():
-        going = bool(recall().get("playing"))           # a design was left playing: it carries on in a moment
+        going = bool(recall().get("playing"))           # Resume the design that was active at shutdown.
         for c in startup_devices:
             if c.kind == "hue" or (c.kind == "govee" and not going):
                 recover(c)
@@ -7038,16 +7125,16 @@ def start():
 
 
 def shutdown():
-    """Called by server.py when the server itself is stopping: the feed ends and every light it had borrowed is
-    handed back (a Hue area is put back as it was, a Govee light that was off goes off again). What was playing
-    is still remembered, so that it carries on when the server starts again."""
+    """End the stream and release the lights at server shutdown.
+    Restore the Hue area settings. Set a Govee light to off if it was off before streaming.
+    Keep the playback state for the next server start.
+    """
     SCENE["alive"] = False                          # noqa: F821
     stop_clock()
     got = ACTION.acquire(timeout=3)
     try:
         SCENE.update(stopping=True, shutdown_off=None)  # noqa: F821
-        # (lights the mapping screen had are handed back too, and what was playing before it is what carries on
-        # when the server starts again)
+        # Release the lights from camera mapping. Keep the playback state from before mapping for restart.
         was = map_give_way()
         if was:
             STREAMER._left_playing(True)
@@ -7062,7 +7149,7 @@ def shutdown():
 
 
 def stop():
-    """Called by server.py when the scene is removed: stop streaming and let the lights go back to themselves."""
+    """Stop the stream and release the lights when server.py removes the scene."""
     SCENE["alive"] = False                          # noqa: F821
     stop_clock()
     with ACTION:
@@ -7072,9 +7159,9 @@ def stop():
             on_all(lambda c: fallback_mode(c, "movie"))
 
 
-# ---------- the detailed log: each of these functions is written down as it starts and as it ends ----------
-# (Only while "Detailed logging" is on; otherwise they run exactly as they are.) Left out on purpose: whatever runs
-# for every frame or every time a page asks how things are, which would bury everything else.
+# Function trace for Detailed logging
+# Log entry and exit for these functions.
+# Omit frequent frame operations and status requests to keep the log short.
 TRACE = logbook.tracer(lambda text, detail, where: note(text, detail, where), expected=(ControllerError, StudioError))
 logbook.trace_all(globals(), (
     "apply_action", "play", "power", "set_brightness", "set_speed", "set_playlist", "set_transition", "set_sleep", "set_schedule", "run_scheduled",

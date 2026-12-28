@@ -1,8 +1,8 @@
-// A layer's travel axis is the normal to a plane. Studio uses the same axes as the worker so the
-// arrow on the map agrees with playback. Positive map Z goes away from the viewer, into the scene.
+// Use the plane normal for the travel axis of a layer.
+// Studio and the worker use the same map axes. Positive Z goes away from the viewer.
 var Projection = (function () {
-  // Uniform colors, random flicker, radial bursts and scripts that only read wire order have
-  // no direction to turn. A saved effect under "One of my effects" runs on its own map.
+  // Uniform colors, random flicker, and radial bursts have no travel axis to rotate.
+  // Wire-order scripts also have no travel axis. One of my effects uses its own map.
   const noAxis = new Set(['solid', 'sparkle', 'bulbs', 'shimmer', 'confetti', 'heartbeat',
     'ripples', 'fireworks', 'preset-wire-chase', 'preset-fairy-lights', 'effect', 'paint2d']);
   const supported = (type) => !noAxis.has(type);

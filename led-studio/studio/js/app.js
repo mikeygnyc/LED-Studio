@@ -11,11 +11,11 @@ import { createShows } from './shows.js';
 import { qrSvg } from './qr.js';
 import { openExclusions } from './exclusions.js';
 
-const VIEW_KEY = 'led-studio-view';       // the view options, remembered between visits
+const VIEW_KEY = 'led-studio-view';       // View settings saved between visits.
 try {
-  const old = 'twin' + 'kly-studio-view', was = localStorage.getItem(old);      // the name it was kept under before
+  const old = 'twin' + 'kly-studio-view', was = localStorage.getItem(old);      // Key from an earlier version.
   if (was !== null) { if (localStorage.getItem(VIEW_KEY) === null) { localStorage.setItem(VIEW_KEY, was); } localStorage.removeItem(old); }
-} catch (err) { /* no storage: the options last for this visit */ }
+} catch (err) { /* Without storage, keep the settings for this visit. */ }
 
 const $ = (s) => document.querySelector(s);
 function el(tag, props, ...kids) {
@@ -25,8 +25,8 @@ function el(tag, props, ...kids) {
   return node;
 }
 
-// If a PIN has been set for LED Studio and this browser has not entered it (or its month is up), the server
-// answers 401: reloading the page brings up the keypad.
+// If the Studio PIN session is absent or expired, the server returns HTTP 401.
+// Reload the page to show the keypad.
 const plainFetch = window.fetch.bind(window);
 window.fetch = async (...args) => {
   const res = await plainFetch(...args);
@@ -36,25 +36,22 @@ window.fetch = async (...args) => {
 
 const NAME_RE = /^[A-Za-z0-9 _\-()']{1,60}$/;
 
-// ---------- the shape of a scene's lights ----------
-// A map from the lights says where each one is, but not the true proportions: across, up and deep are each
-// stretched to fill the same range. shape.js holds the one rule for how tall and how deep a scene is drawn, and
-// every picture of the scene follows it. The Height setting changes it for the scene, and is kept with the
-// scene's map on the server ("tall"), so that every device, the cards and the mobile view all agree.
-// A flat map (every light at the same depth) is shown face on, without the far side dimmed and without turning.
+// Scene geometry
+// A controller map normalizes width, height, and depth independently.
+// shape.js supplies the display proportions for all views.
+// The server saves the Height setting as "tall" with the map. Cards and the Remote use the same height.
+// For a flat map, use a front view without rotation or depth shading.
 const heightFor = (coords, strings, kept) => sceneShape(coords, strings, kept).tall;
 const depthFor = (coords, strings) => sceneShape(coords, strings).deep;
 
-// (Heights used to be kept in each browser by itself, which let two devices draw one scene differently: those are
-// no longer used.)
+// Earlier versions stored the height in each browser. Use only the height from the scene map.
 try { localStorage.removeItem('led-studio-heights'); } catch (err) { /* no storage */ }
 
-// The Height slider was moved: kept with the scene, and the small pictures on the mobile view moved to match.
-// The kind of lights a scene has, for the effects drawn for it: with a white LED of their own (RGBW) if any of
-// its devices has one. (Lights without one stand in for it with their red, green and blue.)
+// Save a Height slider change for the scene. Update the positions in Remote previews.
+// Use RGBW if any device has a white LED. Use RGB to show warm white on other devices.
 const profileFor = (layout) => (layout && (layout.devices || []).some((d) => d.profile === 'RGBW') ? 'rgbw' : 'rgb');
 
-// The lights the page shows while none are set up: a tree of 400, wound from the ground to the tip.
+// Use a tree with 400 LEDs from the base to the top before setup.
 function exampleLayout() {
   const n = 400, coords = [];
   for (let i = 0; i < n; i++) {
@@ -80,13 +77,13 @@ function keepHeight() {
   }, 500);
 }
 
-// The places of the lights in a scene's small pictures, as they are drawn now, given to its mobile view: the
-// pictures there move to match without being drawn again. (Nothing changes there if they already match.)
+// Send the current preview positions to the Remote.
+// The server can update the image positions without a new render. Skip previews with matching positions.
 async function sendShape(sceneId, layout) {
   const coords = Float64Array.from(layout.coords), dots = thumbDots(coords, layout.ledCount, sceneShape(coords, layout.strings, layout.tall));
   await fetch('api/remote/shape', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Scene': sceneId, ...(layout.revision ? { 'X-Map-Mark': layout.revision } : {}) }, body: JSON.stringify({ count: dots.leds.length, xy: dots.xy }) });
 }
-// Puts the main picture into the shape of the scene on screen. Called when the page opens and when the map changes.
+// Set the main preview geometry when the page opens or the scene map changes.
 function applyShape() {
   state.flat = isFlat(state.coords);
   editor.flatShown = null;                                  // the editor's picture follows the saved map again
@@ -117,24 +114,23 @@ let viewer = null;                // made in init(), so a browser without WebGL 
 let rgb = null;
 let worker = null, runId = 0, runTimer = 0, rerunTimer = 0;
 
-// ---------- pages ----------
-// The sidebar switches between the effects page, the Effect Wizard, the tools and settings pages, and the
-// workspace (one effect or tool open).
+// Studio navigation
+// The sidebar selects effects, the Effect Wizard, tools, settings, or an open workspace.
 
 const ui = { page: 'effects' };
 const builder = createBuilder({ confirmDelete: (what, detail) => confirmDelete(what, detail), withPin: (answer) => withPin(answer) });
-// The Playlists and Schedule pages (shows.js). What it is handed is looked up when it is used, not now.
+// Playlists and Schedule use shows.js. Read page data when it is necessary.
 const shows = createShows({
   $, el, ask, askText, confirmDelete: (what, detail) => confirmDelete(what, detail), withPin: (answer) => withPin(answer),
   effects: () => state.mine.map((e) => e.name), get cats() { return cats; }, get thumbs() { return thumbs; }, wantThumbs: () => fillThumbs()
 });
 
-// The name in the bar at the top: the set of lights being worked on, or on the Scene Builder page (which is about
-// all of them at once) the scene that is loaded there. A scene chosen from the bar on another page is named on
-// that page, until a set of lights is chosen again or another scene is loaded somewhere else.
+// The scene selector normally shows the current device group.
+// In the Scene Builder, it shows the loaded arrangement.
+// A loaded arrangement name stays until another selection replaces it.
 function showPillName() {
   const here = scenes.list.find((s) => s.id === scenes.current);
-  // (no lights in this scene yet: the pill says so, not the scene's name. The Scene Builder's own scene is still named.)
+  // Show the empty-scene label before device setup. Keep the name of a saved Scene Builder arrangement.
   if (here && here.setup === false && ui.page !== 'builder' && !onRoom() && !pillScene()) { return; }
   const name = ui.page === 'builder' ? builder.sceneName() || 'Whole scene' : onRoom() ? state.roomName : pillScene() || (here ? here.name : '');
   if (name) { $('#lights-count').textContent = name; }
@@ -142,8 +138,8 @@ function showPillName() {
 const pageKey = () => (ui.page === 'work' && state.current ? 'work:' + state.current.id : ui.page);
 const pillScene = () => (state.pillScene && state.pillScene.at === pageKey() ? state.pillScene.name : '');
 
-// A scene chosen from the bar is loaded without leaving the page the person is on: the bar names it, and the
-// cards on My effects that picture the whole scene are drawn again. current: the scene in use now, for "Current scene".
+// Load a saved arrangement without leaving the page.
+// Update the scene selector and render new previews for whole-scene effects. current identifies the selected scene.
 async function sceneHere(name, current) {
   const at = pageKey();
   if (name) {
@@ -163,9 +159,9 @@ async function sceneHere(name, current) {
   showPillName();
 }
 
-// The bar's list, in two parts: "Devices", every set of lights, to choose the one to work on; and "Scenes", the
-// scenes kept in the Scene Builder, to load one where the person is: the Effect Wizard builds on it, Transitions
-// shows it, and the other pages stay as they are with the scene named in the bar.
+// The scene selector has Devices and Scenes lists.
+// Devices selects a light group. Scenes loads a saved Scene Builder arrangement on the current page.
+// The Effect Wizard and Transitions use the arrangement. Other pages show its name in the selector.
 async function pillMenu(button) {
   const old = document.querySelector('.wz-pop');
   if (old) { if (old.shut) { old.shut(); } else { old.remove(); } if (old.dataset.k === 'pill') { return; } }
@@ -229,9 +225,8 @@ async function pillMenu(button) {
   document.addEventListener('keydown', onKey);
 }
 
-// Choosing another scene to work on loads the page again, for that scene's lights and map. Where the person
-// was is kept for the moment in between, so they come back to the same screen: the page, the effect or tool that
-// was open, or the effect being built in the Effect Wizard (as it stood, saved or not).
+// Reload for a different device group and map.
+// Keep the open page, effect, tool, or Wizard draft across the reload.
 const RETURN_KEY = 'led-return';
 async function switchScene(id) {
   if (ui.page === 'work' && state.current && state.current.id === 'tool:strays' && editorChanged()
@@ -265,9 +260,8 @@ async function returnToScreen() {
   if (back.page === 'wizard' && back.wizard && back.wizard.comp) { await wizard.resume(back.wizard); }
 }
 
-// The scene being worked on sits on the title line of whichever page is showing, between the title and that
-// page's own buttons, so it takes no room of its own. The settings pages are about the whole server and do
-// without it. It is moved whenever a page or a part of one is shown or hidden.
+// Put the current scene selector on the active page's title line.
+// Hide it on server settings pages. Update its placement when the active page changes.
 const NO_SCENE_BAR = ['tools', 'sync', 'mobile', 'protect', 'advanced', 'playlists', 'schedule'];
 function placeSceneBar() {
   const bar = $('#scene-bar');
@@ -301,7 +295,7 @@ function showPage(page) {
   if (page === 'schedule') { shows.showSchedule(); }
   $('#page-devices').hidden = page !== 'devices';
   $('#page-builder').hidden = page !== 'builder';
-  // Leaving the Scene Builder: once what was moved there is saved, effects made for the whole scene are drawn again.
+  // After the Scene Builder saves positions, render whole-scene effects again.
   if (page === 'builder') { builder.shown(); } else {
     builder.hidden().then(() => {
       if (!builder.takeMoved()) { return; }
@@ -324,7 +318,7 @@ function showPage(page) {
   if (page === 'effects') { renderGallery(); }
 }
 
-// ---------- My effects: a card for each, with a small moving picture of it on the lights ----------
+// My effects preview cards
 
 const thumbs = new Map();       // effect name -> { fps, frames, count, xy, bytes, seconds } once drawn, or { error }
 let cards = [], thumbJob = 0, thumbClock = 0;
@@ -363,8 +357,7 @@ function renderGallery() {
 }
 const renderList = () => { if (ui.page === 'effects') { renderGallery(); } else { $('#nav-count').textContent = state.mine.length || ''; } };
 
-// The colors an effect is made of, most used first: what its card shows as a row of small swatches. Each is taken
-// at full brightness, so that a dim blue and a bright blue count as the one blue.
+// Order the effect colors by frequency. Show each swatch at full brightness to group shades of the same color.
 function paletteOf(t) {
   if (t.palette) { return t.palette; }
   const bins = new Map(), stepF = Math.max(1, Math.floor(t.frames / 24)), stepL = Math.max(1, Math.floor(t.count / 300));
@@ -392,7 +385,7 @@ function labelCard(c) {
   if (t.error) { c.meta.title = t.error; }
 }
 
-// Draws the effects that have no picture yet, one after another, so the page stays quick.
+// Render missing previews one at a time to keep the page responsive.
 async function fillThumbs() {
   const job = ++thumbJob;
   for (const e of state.mine.slice()) {
@@ -414,14 +407,13 @@ async function fillThumbs() {
   }
 }
 
-// Effects made for the whole scene (Effect Wizard, "My whole scene") have a category of their own, which they
-// are put in by themselves, and their cards show every set of lights instead of only the scene LED Studio is on.
+// Assign effects for My whole scene to their own category.
+// Show all light groups in their previews.
 const WHOLE = 'Whole scene';
 let cardRoom = null;
 
-// The arrangement in use has changed (a kept scene was loaded, or things were moved in the Scene Builder): the
-// pictures of whole-scene effects are thrown away and drawn again, here and for the mobile view. A card that
-// could not be drawn goes too, since it may have been one of them. The bar stops naming a scene chosen earlier.
+// Clear whole-scene previews after an arrangement change. Render them again for Studio and the Remote.
+// Also clear failed preview cards, which can include whole-scene effects. Clear the previous arrangement name.
 function rearranged() {
   cardRoom = null;
   state.pillScene = null;
@@ -432,16 +424,16 @@ function rearranged() {
   showPillName();
 }
 async function inWholeCategory(name) {
-  // Only while the category is there: it is made when such an effect is first saved (Effect Wizard), and someone
-  // who has since deleted it does not get it back from a card being drawn.
+  // Use this category only if it exists. The Effect Wizard adds it on the first whole-scene save.
+  // A preview render does not restore a category that the user deleted.
   if ((cats.effects[name] || []).includes(WHOLE) || !cats.categories.includes(WHOLE)) { return; }
   cats.effects[name] = (cats.effects[name] || []).concat(WHOLE);
   await saveCats();
   if (ui.page === 'effects') { renderCatRow(); }
 }
 
-// The card of a whole-scene effect: the scene seen from the front and a little above, so that things standing
-// nearer sit lower in the picture. Gives nothing back for an ordinary effect.
+// Draw a whole-scene preview from the front and slightly above.
+// Objects closer to the viewer appear lower. Return no preview for a single-scene effect.
 async function wholeCard(entry) {
   const res = await fetch(entry.url);
   if (!res.ok) { throw new Error('Could not load ' + entry.name + '.'); }
@@ -472,7 +464,7 @@ async function wholeCard(entry) {
   return { fps: +(a.fps / stepFrame).toFixed(3), frames, count: leds.length, xy, bytes, seconds: a.frameCount / a.fps, whole: true };
 }
 
-// Paints the cards that are on screen: each light as a small dot, seen from the front.
+// Render visible cards. Use one point for each LED and a front view.
 function drawThumbs(force) {
   const now = performance.now();
   if (!force && now - thumbClock < 70) { return; }
@@ -490,7 +482,7 @@ function drawThumbs(force) {
   }
 }
 
-// One frame of a small picture: each light as a dot, seen from the front.
+// Draw one preview frame with a point for each LED in a front view.
 function paintThumb(canvas, t, f) {
   const ctx = canvas.getContext('2d'), W = canvas.width, H = canvas.height, base = f * t.count * 3;
   ctx.globalCompositeOperation = 'source-over';
@@ -506,7 +498,7 @@ function paintThumb(canvas, t, f) {
   }
 }
 
-// ---------- the Mobile view page: its name and optional PIN ----------
+// Remote name and PIN settings
 
 function showMobile(m) {
   $('#pin-pill').textContent = m.pin ? 'On' : 'Off';
@@ -517,7 +509,7 @@ function showMobile(m) {
   $('#pin-studio').checked = m.pinStudio;
 }
 
-// An address as a QR code, for a phone's camera to read off this screen. It is worked out in the page (qr.js).
+// Make a QR code in the page for the phone camera. See qr.js.
 const QR_BOXES = [['#mobile-qr', '#mobile-url', '#mobile-qr-box'], ['#mobile-secure-qr', '#mobile-secure-url', '#mobile-secure-qr-box']];
 function showQr(button, field, box, on) {
   const picture = on ? qrSvg($(field).value, 232) : '';
@@ -527,8 +519,8 @@ function showQr(button, field, box, on) {
   $(button).setAttribute('aria-expanded', String(!!picture));
 }
 
-// The mobile view's two addresses, as a phone types them: the standard one, and the secure one its camera needs for
-// mapping. (Opened on this computer itself, the page's own address is no use to a phone: the server says what is.)
+// Show the HTTP Remote address and the HTTPS camera mapping address.
+// Use the server's network address for phones, including when Studio uses a local address.
 async function loadMobile() {
   await loadPorts();
   const here = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(location.hostname);
@@ -573,7 +565,7 @@ function bindMobile() {
     $('#pin-studio').checked ? 'LED Studio now asks for the PIN too.' : 'LED Studio no longer asks for the PIN.'));
 }
 
-// ---------- scenes (named groups of lights) and sync ----------
+// Scenes and sync groups
 
 const scenes = { list: [], current: '' };
 const useScene = (id) => { document.cookie = 'led_studio_scene=' + encodeURIComponent(id) + '; path=/; max-age=31536000; samesite=lax'; };
@@ -604,10 +596,9 @@ async function fetchScenes() {
   return scenes;
 }
 
-// ---------- which sets are answering ----------
-// The server keeps checking every set of lights, also while nothing is playing. This shows what it finds: a dot
-// and a line in the corner for the scene that is open, a note beside the name of any other scene in the list,
-// and "Not connected" on the Devices page.
+// Device connection status
+// The server checks devices also during idle periods. Show the active scene status in the corner.
+// Mark offline scenes in the selector. Show Not connected on the Devices page.
 
 const awayText = (s) => {
   const n = (s.devices || []).length, away = s.away || 0;
@@ -626,8 +617,7 @@ function showConnection() {
     : awayText(here) + ': ' + here.devices.filter((d) => d.online === false).map((d) => d.name).join(', ');
 }
 
-// Asks the server again now and then. The lists are only drawn again when something has changed, and never
-// while a name is being typed.
+// Poll the server at intervals. Update lists only after a change and outside a name edit.
 let connectionSeen = '', watching = false;
 const connectionKey = list => JSON.stringify(list.map(s => [s.id, s.name, s.away || 0,
   (s.devices || []).map(d => [d.target, d.ip, d.name, d.online !== false]),
@@ -663,7 +653,7 @@ async function watchConnection() {
   drawDevices();
 }
 
-// Sends one change to the scenes (rename, remove, sync), draws the pages again and says how it went.
+// Send one scene rename, removal, or sync change. Refresh the affected pages and show the result.
 async function changeScenes(path, body, done, headers, noteAt) {
   let ok = true, text = done;
   try {
@@ -684,8 +674,8 @@ async function loadScenes() {
   drawDevices();
 }
 
-// The Sync page: every scene gets a sync group, or none. Scenes with the same number play the same thing in step;
-// different numbers are separate groups.
+// The Sync page assigns each scene to one group or to no group.
+// Scenes with the same group number play in step.
 function drawSync() {
   const box = $('#scene-list');
   box.textContent = '';
@@ -716,8 +706,8 @@ function drawSync() {
   note.textContent = ready.length < 2 ? 'Sync needs at least two scenes with lights. Add another from the Devices page.' : '';
 }
 
-// A phone or another tab can change the rate too. Only the fastest member sets the
-// shared drawing's frame count. Changing a slower member needs no new drawing.
+// The fastest device sets the frame count for the shared render.
+// A change to a slower device rate does not require a new render.
 async function refreshRates(list) {
   const key = JSON.stringify(list.filter(s => s.frameRates?.fps).map(s => [s.id, s.frameRates.fps]));
   const previous = publishing.rates;
@@ -815,8 +805,8 @@ function frameRatePicker(scene, device) {
   return [el('label', { className: 'dev-fps' }, 'Frame rate', pick), warning];
 }
 
-// The Devices page: every scene and the devices in it, each with a name of your own. These names are what the
-// Remote shows. Renaming a device changes this server's own files only; nothing is sent to the device.
+// Show each scene's devices and their names on the Devices page.
+// The Remote uses the same names. A rename changes server files only.
 function drawDevices() {
   connectionSeen = connectionKey(scenes.list);
   const box = $('#device-list');
@@ -859,7 +849,7 @@ function drawDevices() {
         ? `Scene · ${s.leds.toLocaleString()} lights on ${devices.length} device${devices.length === 1 ? '' : 's'}${s.synced ? ' · sync group ' + s.group : ''}`
         : 'Scene · no lights yet. Open it and run the Setup Wizard.',
         awayText(s) ? el('span', { className: 'dev-away', textContent: '· ' + awayText(s) }) : ''));
-    // The maps the scene can use (its controller's, and one made here with a phone's camera), and the controller's read again.
+    // Show available controller and camera maps. Provide a controller map refresh.
     const maps = s.maps || { from: '', maps: [], refresh: false };
     if (s.setup && (maps.maps.length > 1 || maps.refresh)) {
       const row = el('div', { className: 'dev-maps' });
@@ -895,9 +885,9 @@ function drawDevices() {
   }
 }
 
-// Another of a scene's maps brought into use, or its controller's read again (Devices page). When the map in use
-// has changed, the small pictures of the scene's designs follow at once, and what each design shows on the lights
-// is drawn again: by this page after it has loaded again, if it is the scene that is open.
+// Switch the active map or refresh the controller map from Devices.
+// If the active map changes, update preview positions.
+// Reload the page to render designs again for the open scene.
 function reviewMap(review, original = false) {
   const question = original ? 'Restore the original map and undo later edits?' : 'Reconnect this older map?';
   return ask(`${question} Only continue if the devices, Govee sections and Hue channels are unchanged. Saved for ${review.names.join(', ')}.`,
@@ -937,8 +927,8 @@ async function changeMap(scene, path, body) {
   note.textContent = text;
 }
 
-// "Show map" on the Devices page: a scene's own map, opened in its card. Each device gets a color of its own,
-// so it is plain which lights belong to which. The picture stops drawing as soon as it is hidden or redrawn.
+// Show map opens the scene map in its card. Use one color per device.
+// Stop rendering if the map closes or changes.
 const shownMaps = new Set();
 async function showMap(scene, box) {
   box.textContent = '';
@@ -1003,17 +993,16 @@ async function renameDevice(scene, device, name) {
   note.textContent = text;
 }
 
-// ---------- the mobile view gets every effect by itself ----------
-// Anything saved in My effects is put on the mobile view of every scene, drawn for that scene's lights, without
-// being asked: when LED Studio opens (for anything missing or edited since), when an effect is saved, and when
-// its settings are changed here. Settings people chose on a phone are kept when a script changes.
+// Automatic Remote publication
+// Publish effects from My effects for each scene's lights.
+// At startup, publish effects that are missing or have an updated script.
+// Also publish after a save or settings change. Keep user settings from the Remote after a script change.
 
-// (by: this page's own mark, for saying which design it is drawing. It is the same after the page loads again, so
-// that what it had taken before, to draw for a map that has since been changed here, is still its own to draw.)
+// by identifies this browser page for render claims. A reload keeps this value and its current claims.
 function pageMark() {
   let mark = '';
-  // (taken out as it is read, and put back only as the page goes: a tab copied from this one while it is open
-  // finds none, and so is another page to the server, as it should be)
+  // Remove the page ID from storage after reading it. Save it again when the page closes.
+  // A duplicated active tab gets a new ID.
   try { mark = sessionStorage.getItem('led-page-mark') || ''; sessionStorage.removeItem('led-page-mark'); } catch (err) { /* no storage: a new one each time */ }
   if (!/^studio-[a-z0-9]{4,12}$/.test(mark)) { mark = 'studio-' + Math.random().toString(36).slice(2, 10); }
   window.addEventListener('pagehide', () => { try { sessionStorage.setItem('led-page-mark', mark); } catch (err) { /* as above */ } });
@@ -1026,9 +1015,9 @@ function publishNote(text, kind) {
   n.className = kind || '';
 }
 
-// One script drawn for one scene's lights. overrides: the settings to use, or null for the script's own.
-// edited: the effect has been changed since those settings were kept (the runner then knows which of them still hold).
-// room: draw it for the whole scene instead (every scene's lights at once, where the Scene Builder has them).
+// Render one script for one scene. overrides gives settings or null for script defaults.
+// edited indicates that the script changed after the settings save.
+// room gives the full-scene positions from the Scene Builder.
 function drawScript(script, layout, overrides, room, edited, liveSeconds, fps = state.fps) {
   return new Promise((resolve, reject) => {
     const w = new Worker('js/effect-worker.js');
@@ -1048,9 +1037,9 @@ function drawScript(script, layout, overrides, room, edited, liveSeconds, fps = 
   });
 }
 
-// A script drawn for one scene. An effect made for the whole scene (Effect Wizard, "My whole scene") is drawn
-// over every scene's lights at once and this scene is given its own part, so that together the scenes show one
-// picture. job keeps the whole scene, and what has been drawn over it, for the rest of one round of publishing.
+// Render the script for the selected scene. For My whole scene, render all lights in one pass.
+// Use the local slice of those frames for this scene.
+// job caches the positions and render during this publication.
 async function drawFor(script, layout, overrides, sceneId, job, edited, liveSeconds) {
   const comp = compositionOf(script);
   if (comp && comp.room) {
@@ -1094,9 +1083,8 @@ async function sceneLayout(s) {
   return res.json();
 }
 
-// Goes through every scene and puts on its mobile view whatever is missing or was made from an older script.
-// Status compares both device maps and whole-scene revisions. A change to one
-// device should leave unrelated designs and their saved timing alone.
+// Publish missing or outdated designs for all scenes.
+// Compare device maps and whole-scene revisions. Keep unrelated designs and their saved duration.
 async function publishAll() {
   if (publishing.busy) { publishing.again = true; return; }
   publishing.busy = true;
@@ -1131,8 +1119,7 @@ async function publishAll() {
       job.cache = null;
       for (const { s, to, layout, x } of batch) {
         if (rates !== publishing.rates) { break; }
-        // (a phone may be drawing the same designs again for a new map: each page says which one it is taking, and
-        // one that is taken is left to whoever has it)
+        // A phone can also claim a render for a new map. Skip each design with a valid claim from another page.
         try {
           const claim = await fetch('api/remote/claim', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, to), body: JSON.stringify({ id: x.id, by: publishing.by, generation: x.generation }) });
           if (claim.status === 409) { publishing.again = true; continue; }
@@ -1252,7 +1239,7 @@ function resumeScriptUpdates() {
   if (publishing.pending.size) { scheduleUpdates(); }
 }
 
-// ---------- categories: sorting effects into groups such as "Christmas" or "Halloween" ----------
+// Effect categories
 
 const cats = { categories: [], effects: {}, filter: '' };
 
@@ -1292,7 +1279,7 @@ function saveCats(headers, rename) {
   return categorySave;
 }
 
-// The row of categories above the cards: pick one to show only its effects; add, rename or delete them.
+// Select a category above the cards to show its effects. You can add, rename, and delete categories.
 function renderCatRow() {
   const row = $('#cat-row');
   row.textContent = '';
@@ -1341,7 +1328,7 @@ function renderCatRow() {
   }
 }
 
-// In the workspace: which categories the open effect is in. Tap to put it in or take it out.
+// In the workspace, show the categories of the active effect. Select a category to add or remove the effect.
 function renderEffectCats() {
   const cur = state.current, box = $('#effect-cats');
   const saved = !!(cur && cur.mine);
@@ -1363,7 +1350,7 @@ function renderEffectCats() {
   if (!cats.categories.length) { box.append(el('p', { className: 'empty-note', textContent: 'No categories yet. Make one on the My effects page.' })); }
 }
 
-// ---------- deleting: always asked twice, and with a PIN if Preset Protection is on ----------
+// Deletion confirmation and Preset Protection
 
 const protect = { on: false };
 async function loadProtect() {
@@ -1376,8 +1363,8 @@ async function loadProtect() {
   $('#protect-remove').hidden = !protect.on;
 }
 
-// Asks "delete this?", then "are you sure?" (with the Preset Protection PIN if one is set).
-// Resolves with { pin } to go ahead, or null if the person backed out.
+// Ask for deletion confirmation twice. If Preset Protection is on, ask for its PIN.
+// Return { pin } to proceed, or null if the user cancels.
 function confirmDelete(what, detail) {
   return new Promise((resolve) => {
     const title = el('h2', { tabIndex: -1 }), text = el('p'), pin = el('input', { type: 'password', inputMode: 'numeric', maxLength: 4, placeholder: '••••', autocomplete: 'off', hidden: true });
@@ -1442,10 +1429,9 @@ function bindProtect() {
   $('#protect-remove').addEventListener('click', () => send({ pin: '', current: $('#protect-current').value }, 'Preset Protection is off.'));
 }
 
-// ---------- the Advanced page: which port each page answers on ----------
-// Both pages normally share one port. A change is made in two steps so nobody is locked out: the server opens
-// the new ports beside the old ones, this page checks it can reach them, and only then tells the server to keep
-// them. If they cannot be reached (a firewall, say) the server closes them again and nothing has changed.
+// Advanced port configuration
+// Both pages can share one port. The server first opens the new ports and keeps the old ports.
+// Confirm the change after this page reaches the new ports. If confirmation fails, the server closes the new ports.
 
 const ports = { remote: 0, studio: 0, fixed: false, default: 8080 };
 const pageAt = (port, path) => `${location.protocol}//${location.hostname}:${port}${path}`;
@@ -1465,7 +1451,7 @@ function showPorts(p) {
   $('#about-remote').textContent = pageAt(ports.remote, '/');
   $('#about-studio').textContent = pageAt(ports.studio, '/studio/');
   $('#about-folder').textContent = p.data && p.data !== p.folder ? `${p.folder} (its data: ${p.data})` : p.folder || '';
-  // everything in LED Studio that points at the Remote
+  // URLs that open the Remote from Studio.
   for (const a of document.querySelectorAll('a.remote-link[href]')) { a.href = pageAt(ports.remote, '/'); }
   $('#mobile-url').value = pageAt(ports.remote, '/');
 }
@@ -1474,7 +1460,7 @@ async function loadPorts() {
   try { showPorts(await (await fetch('api/advanced')).json()); } catch (err) { /* an older server: one port, as the address bar shows */ }
 }
 
-// Can this computer reach the server on that port? (The answer itself does not matter, only that one comes.)
+// Check whether the server responds at this port. The response body is not necessary.
 async function reachable(port) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 6000);
   try { await fetch(pageAt(port, '/studio/api/ping?t=' + Date.now()), { mode: 'no-cors', cache: 'no-store', signal: stop.signal }); return true; }
@@ -1513,7 +1499,7 @@ async function savePorts(remote, studio) {
   finally { $('#port-save').disabled = ports.fixed; }
 }
 
-// The Problem report card: the log as one file to send to someone.
+// Download the logs and system information as one problem report.
 async function loadLogging() {
   try {
     const info = await (await fetch('api/logging')).json();
@@ -1543,7 +1529,7 @@ function bindAdvanced() {
   $('#port-reset').addEventListener('click', () => savePorts(ports.default, ports.default));
 }
 
-// ---------- light or dark ----------
+// Light and dark display modes
 
 function bindTheme() {
   const root = document.documentElement;
@@ -1556,7 +1542,7 @@ function bindTheme() {
   });
 }
 
-// ---------- the Tools page ----------
+// Tools page
 
 function renderTools() {
   const grid = $('#tool-grid');
@@ -1576,9 +1562,9 @@ async function loadMine() {
   state.mine = names.map((name) => ({ id: 'my:' + name, name, mine: true, url: 'my-effects/' + encodeURIComponent(name) + '.js' }));
 }
 
-// ---------- tools ----------
-// "Find strand ends": for taking the lights down. Each controller feeds two strands from the middle; this lights
-// the far end of every strand, one color per controller, so both ends of the same string can be spotted.
+// Strand-end tool
+// Find strand ends helps identify strings before removal.
+// Light the far end of each strand. Use the same color for both ends on one controller.
 
 const TOOLS = [
   { id: 'tool:exclude', name: 'Exclude LEDs', kind: 'tool', open: () => openExclusions(),
@@ -1600,20 +1586,20 @@ const STRING_COLORS = [
   { name: 'yellow', rgb: [255, 190, 0] }, { name: 'pink', rgb: [255, 0, 170] }, { name: 'cyan', rgb: [0, 220, 220] }
 ];
 
-// "Transitions": shows how the Remote changes from one design to the next. The same sums as the server
-// (engine.py), run here on two of your own effects so each kind of change can be watched in 3D.
+// The Transitions page shows the Remote's changes between designs.
+// Apply the calculations from engine.py to two selected effects in the 3D view.
 const TRANSITION_KINDS = [
   { id: 'fade', name: 'Fade', seconds: 3 }, { id: 'rise', name: 'Rise from the bottom', seconds: 3.6 },
   { id: 'fall', name: 'Fall from the top', seconds: 3.6 }, { id: 'spin', name: 'Sweep round', seconds: 3.6 },
   { id: 'spiral', name: 'Spiral', seconds: 3.6 }, { id: 'sparkle', name: 'Sparkle', seconds: 3 }
 ];
 const designCache = new Map();
-// An effect was saved or deleted: its drawings, for one set of lights or for a whole scene, are of no use now.
+// Clear render cache entries after an effect save or deletion.
 function forgetDrawn(id) {
   for (const key of Array.from(designCache.keys())) { if (key === id || key.startsWith(id + '\n')) { designCache.delete(key); } }
 }
 
-// One of your effects as it plays on each set of lights in the picture (drawDesign, below), drawn once and kept.
+// Cache one render of a selected effect for each device group in the preview.
 function renderDesign(entry, room) {
   const key = entry.id + (room ? '\n' + room.key : '');
   if (designCache.has(key)) { return designCache.get(key); }
@@ -1624,8 +1610,8 @@ function renderDesign(entry, room) {
   return job;
 }
 
-// The whole scene on the Transitions page: chosen under "Scenes" in the bar at the top. Every set of lights is
-// shown standing where the Scene Builder has it, and the change is seen on all of them at once.
+// Select an arrangement under Scenes in the scene selector.
+// The Transitions preview uses all its light positions from the Scene Builder.
 const onRoom = () => !!state.room && ui.page === 'work' && !!state.current && state.current.id === 'tool:transitions';
 let roomSolids = null;
 async function roomTransitions(name) {
@@ -1656,7 +1642,7 @@ async function roomTransitions(name) {
   runTransitions();
 }
 
-// The view options' controls show what the picture is set to now.
+// Set the view controls to the current preview settings.
 function showViewOptions() {
   for (const input of document.querySelectorAll('#view-options [data-opt], #transport [data-opt]')) {
     const v = viewer.opts[input.dataset.opt];
@@ -1665,7 +1651,7 @@ function showViewOptions() {
   }
 }
 
-// Back to the one set of lights LED Studio is on.
+// Return to the selected device group.
 function leaveRoom() {
   if (!state.room) { return; }
   state.room = null; state.roomLive = null; state.anim = null;
@@ -1677,7 +1663,7 @@ function leaveRoom() {
   showViewOptions();
 }
 
-// One script drawn on one list of lights, with its own default settings.
+// Render a script for the supplied lights with default settings.
 function drawOn(name, script, coords, capacity, parts, source = state.layout) {
   return new Promise((resolve, reject) => {
     const w = new Worker('js/effect-worker.js');
@@ -1694,10 +1680,9 @@ function drawOn(name, script, coords, capacity, parts, source = state.layout) {
   });
 }
 
-// An effect as it plays on every set of lights of the picture. For each set: { fps, frameCount, data, n, off }, the
-// drawing that set's lights are in, how many lights a frame of it holds, and where in a frame the set starts.
-// With the whole scene on screen, an effect made for the whole scene is drawn across it once; any other effect
-// is drawn on each set of lights by itself, which is how it plays on them.
+// Get preview data for each device group: { fps, frameCount, data, n, off }.
+// n is the number of lights in a frame. off is the group's first LED in that frame.
+// Render a whole-scene effect once across the full scene. Render other effects separately for each group.
 async function drawDesign(entry, room) {
   const res = await fetch(entry.url);
   if (!res.ok) { throw new Error('Could not load ' + entry.name + '.'); }
@@ -1723,7 +1708,7 @@ async function drawDesign(entry, room) {
   return out;
 }
 
-// Every light's place in the queue for one kind of change: 0 changes first, 1 last.
+// Calculate each LED's order in a transition. A value of 0 is first and 1 is last.
 function transitionQueue(kind, c, n) {
   const q = new Float64Array(n);
   const xs = [], ys = [], zs = [];
@@ -1762,13 +1747,13 @@ async function runTransitions() {
     return;
   }
 
-  // Each set of lights changes by itself, as it does when it plays: its own queue, from its own map.
+  // Use the map and transition order of each device group.
   const sets = room ? room.parts.map((p) => ({ first: p.first, count: p.count, own: p.own })) : [{ first: 0, count: state.layout.ledCount, own: state.coords }];
   const n = room ? room.count : state.layout.ledCount, fps = (room || state.layout).playbackFps || 12, hold = 2, frames = Math.round((hold * 2 + kind.seconds) * fps);
   const queue = kind.id === 'fade' ? null : new Float64Array(n), sparkle = kind.id === 'sparkle';
   if (queue) { for (const s of sets) { queue.set(transitionQueue(kind.id, s.own, s.count), s.first); } }
   const soft = sparkle ? 0.14 : 0.22, glow = sparkle ? 120 : 45;
-  // the remote blends the values it sends to the lights, which are not what the eye sees: go there and back
+  // Convert to controller values for blending, then convert back for the preview.
   const toLed = new Float64Array(256), toEye = new Uint8Array(256);
   for (let v = 0; v < 256; v++) { toLed[v] = Math.pow(v / 255, 2.5) * 255; toEye[v] = Math.round(Math.pow(v / 255, 0.4) * 255); }
   const data = new Uint8Array(frames * n * 4);
@@ -1822,20 +1807,15 @@ function toolSettings() {
   ];
 }
 
-// "Fix stray lights": the app's 3D mapping sometimes puts a light far out in space, nowhere near the others. The
-// lights on a string are 8 cm apart, so a light k places along from a good one cannot be more than k times that
-// away from it. Each strand is cut wherever two neighbours are impossibly far apart; the long pieces are taken
-// as good, and every light between them is checked against the good lights either side. One that is further off
-// than the string could reach is a stray, however many strays sit next to it, and is put back in line between
-// the good lights either side. Lights that pass are never moved.
-// Two things make this hold up on a rough map. The size of one step is taken from stretches of five lights as well
-// as from single steps, because on a map where every light is a little off, single steps look far longer than
-// they are. And each light is also compared with the point half way between the lights either side of it, which
-// catches one that is out of line even where the strand around it was never cut.
+// Fix stray lights corrects LED positions that exceed the physical strand length.
+// With 8 cm spacing, an LED k positions away cannot be farther than k × 8 cm.
+// Split a strand at gaps that exceed the limit. Use long segments as initial valid positions.
+// Compare LEDs in the gaps with the valid positions on both sides. Interpolate those outside the possible range.
+// Keep positions that pass the check. Use five-LED intervals as well as single steps to estimate spacing.
+// Also check distance from the midpoint of neighboring LEDs to detect errors within an unsplit segment.
 const LED_SPACING_CM = 8, STRAY_MAX_RUN = 6;
-// Lights that are not a string to be laid out: the star for the top of a tree (its model tag starts TWTT) is
-// one rigid piece, and a Hue area or a Govee light is not a string at all. Their lights are where they are, so
-// they are never called strays.
+// Omit rigid lights from stray detection.
+// These include Twinkly stars with a TWTT model code, Hue areas, and Govee devices.
 const FIXED_SHAPE = /^(TWTT|Hue |Govee )/i;
 
 function findStrays(L, coords, cm) {
@@ -1857,8 +1837,8 @@ function findStrays(L, coords, cm) {
     let start = 0;
     for (let k = 0; k < n - 1; k++) { if (d[k] > u + T) { runs.push([start, k]); start = k + 1; } }
     runs.push([start, n - 1]);
-    // How far each light is from where the lights either side put it: the nearest of the half-way points between
-    // the pair one, two and three places away. At the tips, how much further it is than the string could reach.
+    // Find the nearest midpoint of pairs one, two, and three positions away.
+    // At a strand end, check distance beyond the possible length of the string.
     const off = new Float64Array(n), bad = new Uint8Array(n);
     for (let k = 0; k < n; k++) {
       let least = Infinity;
@@ -1874,13 +1854,13 @@ function findStrays(L, coords, cm) {
       bad[k] = least > T ? 1 : 0;
     }
     if (runs.length === 1 && !bad.some((x) => x)) { continue; }
-    // The good lights to begin with: every long piece (or, on a strand in many small pieces, the longest one).
+    // Start with long valid segments. If all segments are short, use the longest one.
     const most = Math.max(...runs.map((r) => r[1] - r[0] + 1));
     const good = new Uint8Array(n);
     for (const [s, e] of runs) { if (e - s + 1 > STRAY_MAX_RUN || e - s + 1 === most) { for (let k = s; k <= e; k++) { good[k] = bad[k] ? 0 : 1; } } }
     const reach = (i, j) => dist(a + i, a + j) <= Math.abs(i - j) * u + T;      // could the string get from one to the other?
     const nextGood = (k) => { for (let j = k + 1; j < n; j++) { if (good[j]) { return j; } } return -1; };
-    // Outwards from the good lights: a light the string could reach from the good ones either side is good too.
+    // Expand from the valid segments. Accept LEDs within reach of known positions on each side.
     let before = -1;
     for (let k = 0; k < n; k++) {
       if (good[k]) { before = k; continue; }
@@ -1901,7 +1881,7 @@ function findStrays(L, coords, cm) {
           const w = (i - A) / (B - A);
           to = [0, 1, 2].map((c) => coords[3 * A + c] + (coords[3 * B + c] - coords[3 * A + c]) * w);
         } else if (A >= 0 || B >= 0) {
-          // at the tip of a strand: carry on the way the good lights were heading
+          // At an end, continue in the direction of the last valid positions.
           const anchor = A >= 0 ? A : B, dir = A >= 0 ? -1 : 1;
           let steps = 0;
           while (steps < 3 && anchor + dir * (steps + 1) >= a && anchor + dir * (steps + 1) < a + n && good[anchor + dir * (steps + 1) - a]) { steps++; }
@@ -1940,14 +1920,12 @@ async function saveLayout(path, body, reconnect) {
   return reply;
 }
 
-// ---------- 3D map editor ----------
-// One screen for putting a map right, on the 3D picture of the scene on screen. Three things can be switched on
-// and off, each showing at once what it would do:
-//   Flatten            every light at the same depth (lights on a wall, a window, a mantelpiece)
-//   Fix stray lights   lights the mapping threw far from their neighbours go back into line (findStrays, above)
-//   Move lights        drag any light to where it really is
-// Nothing is saved until "Save map". Saving goes through the server, which keeps the map as it was first read
-// and a dated copy of each one it replaces; "Go back to the original map" brings the first one back.
+// 3D map editor
+// Each tool shows edits in the preview before a save.
+// Flatten puts the LEDs at one depth. Fix stray lights moves incorrect positions toward their neighbors.
+// Move lights lets the user drag an LED.
+// Save map replaces the active map. The server keeps the first map and dated copies of previous maps.
+// Go back to the original map restores the first map.
 const editor = { open: false, wasTurning: false, flatShown: null, flatten: false, strays: false, hand: false, moved: new Map(), found: [], drag: null, turning: null };
 
 function editedCoords() {
@@ -1959,10 +1937,9 @@ function editedCoords() {
 }
 const editorChanged = () => editor.moved.size > 0 || (editor.flatten && !isFlat(state.layout.coords)) || (editor.strays && editor.found.some((s) => s.to));
 
-// Shows the map as it would be saved: stray lights red (blinking while they are still out of place, green once
-// "Fix stray lights" has moved them), lights moved by hand amber, the rest dim.
-// The picture takes the shape of the map as edited, not as saved: with Flatten ticked it is shown as flat lights
-// are everywhere else (in their own proportions, face on, not turning), and goes back when it is unticked.
+// Preview the geometry and colors of the proposed map.
+// Incorrect positions blink red and corrected positions show green. Manual moves show amber. Other LEDs are dim.
+// For Flatten, use the original proportions in a fixed front view. Restore the 3D view if the user clears Flatten.
 function shapeEditor(flat, edited) {
   const shown = editor.flatShown === null ? !!state.flat : editor.flatShown;
   if (flat === shown) { return; }
@@ -2008,7 +1985,7 @@ function paintEditor() {
   setStatus((parts.join(' · ') || 'This is the map as it is saved.') + (changed ? ' · not saved yet' : ''));
 }
 
-// Leaves the editor's picture: whatever was not saved is dropped and the scene's own map is shown again.
+// Exit the editor, discard unsaved changes, and show the active map.
 function closeEditor() {
   if (editor.turning !== null) { viewer.setOption('autoRotate', editor.turning); editor.turning = null; }
   const dirty = editor.moved.size || editor.flatten || editor.strays || editor.hand;
@@ -2034,14 +2011,14 @@ function setHand(on) {
   $('#view').style.cursor = on ? 'crosshair' : '';
 }
 
-// For a question about leaving the editor: saves the map, and says whether that worked.
+// Save the map from the exit dialog. Return the save status.
 const saveMapNow = async () => { await saveEdited(); return !editorChanged(); };
 
 async function saveEdited() {
   if (!editorChanged()) { return; }
   const coords = editedCoords().map((v) => +v.toFixed(5));
   try {
-    // A map made flat keeps, with it, the height it was drawn at: flat lights are otherwise drawn as they come.
+    // Keep the height from the 3D preview when the map becomes flat.
     const extra = editor.flatten && !isFlat(state.layout.coords) ? { tall: +heightFor(state.coords, state.layout.strings, state.layout.tall).toFixed(2) } : {};
     const reply = await saveLayout('api/layout/save', JSON.stringify({ coords, ...extra }));
     editor.moved.clear(); editor.flatten = editor.strays = false;
@@ -2066,8 +2043,8 @@ async function restoreLayout() {
 function runStrays() {
   ++runId;
   if (!editor.open) {
-    // The map is looked at from the front and held still, as the Effect Wizard shows lights that are not round:
-    // a picture that turns, seen from an angle, makes the same map look like a different shape.
+    // Use a fixed front view for flat maps.
+    // An angle or rotation can make a flat map look like a different shape.
     editor.open = true;
     editor.wasTurning = viewer.opts.autoRotate;
     viewer.setOption('autoRotate', false);
@@ -2078,7 +2055,7 @@ function runStrays() {
   }
   state.errorLine = null;
   const L = state.layout, cm = state.settings[0].defaultValue;
-  // Strays are looked for in the map as saved, with the lights moved by hand where they have been put.
+  // Check the saved map with the current manual position changes.
   const base = state.layout.coords.slice();
   for (const [led, p] of editor.moved) { base[3 * led] = p[0]; base[3 * led + 1] = p[1]; base[3 * led + 2] = p[2]; }
   editor.found = findStrays(L, base, cm);
@@ -2089,7 +2066,7 @@ function runStrays() {
   $('#tool-title').textContent = scenes.list.filter((s) => s.setup).length > 1 ? 'Select Map' : 'Edit Map';
   const box = $('#tool-legend');
   box.textContent = '';
-  // Which map to work on: every scene has its own. Choosing another opens LED Studio on that scene, back in here.
+  // Reload Studio with the selected scene map, then reopen this editor.
   const maps = scenes.list.filter((s) => s.setup);
   if (maps.length > 1) {
     const pick = el('select', { id: 'ed-map' });
@@ -2113,8 +2090,7 @@ function runStrays() {
   };
   toggle('Flatten', already ? 'This map is already flat.' : 'Every light at the same depth: for lights on a wall, a window, a fence or a mantelpiece.', editor.flatten, (v) => { editor.flatten = v; paintEditor(); }, already);
   toggle('Manually adjust individual LED', 'Drag any light to where it really is. Drag the empty space to turn the picture; the wheel zooms.', editor.hand, (v) => { setHand(v); paintEditor(); });
-  // Fix stray lights: the tick box, how far out counts as a stray, and the lights found, in a window of their own
-  // that scrolls so a long list does not push the buttons off the screen.
+  // Show the stray correction control, distance limit, and detected LEDs in a scrollable panel.
   const setting = state.settings[0];
   const strayHint = el('small'), strayList = el('div', { className: 'ed-strays' });
   const strayBox = el('input', { type: 'checkbox', checked: editor.strays });
@@ -2137,7 +2113,7 @@ function runStrays() {
   const far = el('input', { type: 'range', min: setting.minValue, max: setting.maxValue, step: 1, value: setting.defaultValue });
   far.setAttribute('aria-label', setting.title);
   far.addEventListener('input', () => {
-    // Looked for again as the slider moves, without drawing this panel afresh (which would drop the slider mid-drag).
+    // Update results during slider movement without replacing the slider.
     setting.defaultValue = Number(far.value);
     farOut.textContent = far.value;
     const from = state.layout.coords.slice();
@@ -2168,8 +2144,7 @@ function runStrays() {
   paintEditor();
 }
 
-// Dragging a light, while "Move lights by hand" is on: the light follows the mouse across the picture, staying at
-// the depth it was at as seen from where the camera is.
+// Move a selected LED across the view with the pointer. Keep its depth relative to the camera.
 function bindEditorDrag() {
   const canvas = $('#view');
   const inEditor = () => ui.page === 'work' && state.current && state.current.id === 'tool:strays' && editor.hand;
@@ -2213,9 +2188,8 @@ function bindEditorDrag() {
   canvas.addEventListener('pointercancel', end, true);
 }
 
-// "Update 3D Map": when the tree is mapped in the Twinkly app, the app stores the result on the controllers.
-// This reads it back from them (a read-only request) so a re-mapped tree can replace the mapping the studio uses.
-// Nothing is saved until "Use this map" is pressed, and saving keeps a backup like every other mapping change.
+// Update 3D Map reads the map that the Twinkly app stores on the controllers.
+// Use this map saves the new map and makes a backup of the previous map. The read operation alone changes no map.
 let mapRead = null;      // { coords, moved: [led indexes], devices } as last read, until used or dropped
 
 async function readTreeMap() {
@@ -2260,7 +2234,7 @@ function runMap() {
   ++runId;
   state.errorLine = null;
   const L = state.layout, n = L.ledCount;
-  // the whole tree dim; lights whose place differs in the map just read are lit green
+  // Dim the whole tree. Show LEDs with changed positions in green.
   const data = new Uint8Array(n * 4 * 2);
   for (let i = 0; i < n; i++) { for (const f of [0, 1]) { data.fill(34, (f * n + i) * 4, (f * n + i) * 4 + 3); } }
   for (const i of (mapRead ? mapRead.moved : [])) { for (const f of [0, 1]) { data.set([40, 230, 130, 0], (f * n + i) * 4); } }
@@ -2320,7 +2294,7 @@ function runTool() {
     }
     legend.push({ color, name: d.name, strands: strands.length, ends, leds: d.leds });
   });
-  // Two frames a second: either the same picture twice, or on then off.
+  // Use two frames per second. Either repeat the same frame or alternate on and off.
   const data = new Uint8Array(n * 4 * 2);
   data.set(on, 0);
   if (!blink) { data.set(on, n * 4); }
@@ -2352,7 +2326,7 @@ async function selectEffect(entry) {
     if (!res.ok) { setStatus('Could not load ' + entry.name, 'error'); return; }
     code = await res.text();
     if (opening !== state.opening || before !== state.code) { return; }
-    // An effect made in the Effect Wizard opens there, as layers, not here as a script.
+    // Open a Wizard effect as layers in the Effect Wizard.
     const comp = compositionOf(code);
     if (comp) {
       const open = wizard.current();
@@ -2385,8 +2359,7 @@ async function selectEffect(entry) {
   $('#work-back-label').textContent = isTool && entry.id !== 'tool:transitions' ? 'Tools' : 'My effects';
   $('#work-back').hidden = entry.id === 'tool:transitions';
   showPage('work');
-  // A saved effect opens with the settings it has on the mobile view (which may have been chosen on a phone),
-  // so what is shown here is what plays there.
+  // Open a saved effect with its Remote settings, including changes from a phone.
   let published = null;
   if (entry.mine) {
     try {
@@ -2406,7 +2379,7 @@ async function selectEffect(entry) {
   else { run(false); }
 }
 
-// ---------- running an effect ----------
+// Effect rendering
 
 function setStatus(text, kind) {
   const s = $('#status');
@@ -2444,8 +2417,8 @@ function run(keepSettings, publish = keepSettings) {
     }
     state.errorLine = null;
     state.anim = { fps: m.fps, frameCount: m.frameCount, ledCount: m.ledCount, data: new Uint8Array(m.data), mapMark };
-    // Keep the settings the controls on screen are wired to. Swapping in the copy that came back from the
-    // runner left the sliders changing an old copy, so only the first change ever took effect.
+    // Keep the settings object that the controls use.
+    // Replacing it with the worker response leaves later changes on an old object.
     const shape = (list) => JSON.stringify((list || []).map((s) => [s.paramName, s.type, s.minValue, s.maxValue, (s.options || []).length]));
     if (!keepSettings || !state.settings || shape(m.settings) !== shape(state.settings)) { state.settings = m.settings; }
     if (session.seconds && session.timing === undefined && state.code === session.source) { session.timing = editorTiming(m.settings); }
@@ -2572,11 +2545,11 @@ function renderSettings(force) {
   });
 }
 
-// ---------- the real tree ----------
-// "Preview" streams frames live and stores nothing. Nothing here can store an effect on the controllers.
+// Preview on devices
+// Preview streams frames without storing the effect on the controllers.
 const tree = { session: null, stopping: null, get previewing() { return !!this.session; } };
 
-// What is on screen now, drawn for the real lights: the open effect, or the one in the Effect Wizard.
+// Use the current render from the open effect or the Effect Wizard for the physical lights.
 const treeAnim = () => (ui.page === 'wizard' ? wizard.liveAnim() : ui.page !== 'work' ? null : state.room ? state.roomLive || null : state.anim);
 
 function setTreeStatus(text, kind) {
@@ -2640,7 +2613,7 @@ async function startTreePreview() {
   const session = tree.session = { headers, page: ui.page };
   treeButtons(true);
   setTreeStatus('Connecting to the lights…');
-  // The server stops the stream by itself if these check-ins stop (page closed, PC asleep).
+  // The server stops the stream if heartbeats stop, such as after a page closes or a PC sleeps.
   session.beatTimer = setInterval(async () => {
     if (tree.session !== session || !session.sent) { return; }
     try {
@@ -2670,7 +2643,7 @@ async function stopTreePreview(tellLights) {
   finally { tree.stopping = null; }
 }
 
-// Called whenever a new animation has been generated: keep the tree in step while previewing.
+// Update the live preview when a new animation is ready.
 function treeFollow() {
   const session = tree.session, a = treeAnim();
   if (!session || session.page !== ui.page || !a || session.sending || session.sent === a) { return; }
@@ -2834,8 +2807,8 @@ async function remove() {
   if (ui.page === 'work') { showPage('effects'); }
 }
 
-// ---------- the Effect Wizard ----------
-// Its own module (wizard.js); these are the parts of LED Studio it needs.
+// Effect Wizard integration
+// Supply Studio services to wizard.js.
 
 const wizard = createWizard({
   currentDevice: () => scenes.current,

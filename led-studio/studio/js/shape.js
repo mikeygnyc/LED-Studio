@@ -1,19 +1,16 @@
-// Is this map a tree, or something that is not tall as a tree is?
+// Select vertical scale for a light map.
 //
-// The map the lights give has no proportions: across, up and deep are each stretched to fill a box of their own,
-// whatever the real shape. A tree is far taller than that box, so LED Studio draws a map about two and a half
-// times as tall as it comes. That is right for a tree and wrong for a garland along a mantelpiece, which comes
-// out tall and narrow.
+// Controller maps normalize width, height, and depth independently.
+// A tree usually needs a height scale of approximately 2.5.
+// The same scale can make a horizontal garland too tall and narrow.
 //
-// The lights themselves can tell the two apart. They sit evenly along their string, so every step from one light
-// to the next is really the same length, whichever way the string runs. Stretched upwards, a tree's steps stay
-// about as equal as they were; a garland's become plainly unequal, because the steps that go up and down grow and
-// the ones that go across do not. So the steps are measured both ways, and a map that is clearly worse for the
-// stretch is drawn as it comes.
+// LEDs on a string usually have equal physical spacing.
+// A vertical scale changes 3D distances more for vertical steps than for horizontal steps.
+// Compare spacing with and without the scale. Use the original height if the scale gives a worse fit.
 //
-// It cannot say how tall a thing really is, only that it is not a tree: the lights do not hold enough for more
-// (measuring a height this way was tried, and on rough maps it is off by several times). So such a map is drawn
-// as it comes, and the Height setting is there for the rest.
+// This check can identify maps that should use the original scale.
+// It cannot estimate physical height reliably from an inaccurate map.
+// Use Height to set a different scale.
 
 const cache = new WeakMap();
 const TREE_TALL = 2.6, REACH = 4, STEP = 5;      // lights either side that steady each light; lights apart for a step
@@ -58,14 +55,12 @@ export function proportions(coords, strings) {
   return found;
 }
 
-// ---------- the one shape of a scene ----------
-// Every picture of a scene's lights is drawn from this: the setup wizard, the 3D views, the Scene Builder, the
-// cards in LED Studio and the cards on the mobile view. So a scene has the same proportions wherever it is seen.
+// Shared scene proportions
+// Use one shape for setup, 3D views, the Scene Builder, and preview cards in Studio and the Remote.
 //
-// A map holds each light's place across (-1 to 1), up (0 to 1) and deep (-1 to 1). "tall" is how far up a whole
-// unit of height reaches, in the units across is measured in: the map's own height if it has one (layout.tall: a
-// map made with a camera, a light with a shape of its own, or the Height chosen for the scene), else 1 for lights
-// whose even spacing says they are not a tree (above), else a tree's 2.6.
+// A map gives x and z from -1 to 1, and height from 0 to 1.
+// tall gives the display height in the same units as width. Use layout.tall from the camera, model, or user setting if present.
+// Use 1 for uniformly spaced lights that do not have a tree shape. Otherwise, use 2.6 for a tree.
 
 export const isFlat = (coords) => {
   let lo = Infinity, hi = -Infinity;
@@ -86,11 +81,11 @@ export function sceneShape(coords, strings, kept) {
   return { flat, tall: known === undefined ? TREE_TALL : known, deep: worked ? worked.deep : 1 };
 }
 
-// ---------- small pictures (cards) ----------
-// The lights of a small picture, seen from the front in the scene's own proportions: which lights are drawn (a few
-// stray ones far outside are left out, the rest thinned to about 600), where each is (xy: across and up in the
-// same unit, the middle of the picture at 0, 0 and its longer side reaching from -1 to 1), and how much each is
-// dimmed for being on the far side of something round (seen: 1 = not at all).
+// Preview cards
+// Draw the LEDs from the front at the scene proportions.
+// Omit distant outliers and sample up to approximately 600 points.
+// xy gives positions relative to the center with the longer side from -1 to 1.
+// seen gives the depth shading. A value of 1 gives full brightness.
 export function thumbDots(coords, count, shape) {
   const c = coords, n = count, keep = [];
   for (let i = 0; i < n; i++) { if (Math.abs(c[3 * i]) <= 1.15 && Math.abs(c[3 * i + 2]) <= 1.15) { keep.push(i); } }
@@ -117,8 +112,8 @@ export function thumbDots(coords, count, shape) {
   return { leds, xy, seen };
 }
 
-// Where a small picture's lights go on a canvas of any shape: as large as fits with a margin, in the middle, a
-// unit across worth exactly a unit up. Gives [k, x, y]: a light at (u, v) is drawn at (x + k * u, y - k * v).
+// Fit the preview points inside the canvas margins at the same scale for both axes.
+// Return [k, x, y]. A point (u, v) maps to (x + k * u, y - k * v).
 const boxes = new WeakMap();
 export function thumbFit(xy, wide, high) {
   let b = boxes.get(xy);

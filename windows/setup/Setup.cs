@@ -1,18 +1,14 @@
-// LED Studio for Windows: the setup program, and the small program the Start menu runs afterwards.
-//
-// It is one file that does both jobs. Run as "LED-Studio-v1.392-BETA8-Windows-Setup.exe" (what is in the download) it is the installer: a window that walks
-// through finding Python, choosing a folder, copying the program and starting it. The installer puts a copy of
-// itself in the install folder as "LED Studio.exe", and that copy is what the shortcuts run:
-//   LED Studio.exe                 start the server if it is not running, then open LED Studio in the browser
-//   LED Studio.exe --start-server  start the server and nothing else (used when you sign in to Windows)
-//   LED Studio.exe --stop          stop the server
-//   LED Studio.exe --uninstall     remove LED Studio from this PC
-//   LED Studio.exe --logs          open the folder with the logs (setup.log from this program, led-studio.log from the server)
-//   LED Studio.exe --service       what Windows runs as the "LED Studio" service: keeps the server running
-// The program it installs is the copy packed inside this file when it was built, and nothing else: the download
-// is this one file.
-//
-// Built with the C# compiler that comes with Windows (build.ps1), so it is written in the C# that compiler knows.
+// Windows installation and launcher
+// The release ZIP contains LED-Studio-v1.392-BETA8-Windows-Setup.exe.
+// The installer finds Python, lets the user select a folder, copies the application, and starts it.
+// It copies itself to the installation folder as LED Studio.exe. Start menu shortcuts use that copy.
+// LED Studio.exe starts the server if necessary and opens Studio in the browser.
+// --start-server starts the server without opening the browser. Use it at sign-in.
+// --stop stops the server.
+// --uninstall removes the installation.
+// --logs opens the folder that contains setup.log and led-studio.log.
+// --service starts the server and restarts it if it stops.
+// The executable contains the application package. build.ps1 uses the C# compiler supplied with Windows.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -60,10 +56,9 @@ static class Core
     static string StartMenuDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Name); } }
     static string DesktopLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Name + ".lnk"); } }
 
-    // ---------- the log ----------
-    // What the setup program, the Start menu entries and the service do is written to logs\setup.log in the
-    // install folder (the server keeps its own log, led-studio.log, in the same place), for when someone needs
-    // help. While there is no install folder to write in, it goes to the temporary folder instead.
+    // Installer log
+    // The installer, launcher, and service write to logs\setup.log. The server writes led-studio.log in that folder.
+    // Before the installer can use the installation folder, it writes to the temporary folder.
     static string logFolder;
 
     public static string LogFolder(string dir) { return logFolder ?? Path.Combine(dir, "logs"); }
@@ -86,9 +81,9 @@ static class Core
         }
     }
 
-    // ---------- running things without a window ----------
+    // Background process execution
 
-    // Runs a program hidden and returns what it printed, or null if it could not be run or took too long.
+    // Run a program without a window and return its output. Return null on failure or timeout.
     public static string Run(string file, string arguments, int seconds, out int code)
     {
         code = -1;
@@ -114,7 +109,7 @@ static class Core
 
     // ---------- Python ----------
 
-    // The full path of a real Python 3.8 or newer on this PC (not the Microsoft Store placeholder), or null.
+    // Return the path to Python 3.8 or later, or null if unavailable. Omit the Microsoft Store placeholder.
     public static string FindPython()
     {
         const string ask = "-c \"import sys; print(sys.executable if sys.version_info >= (3, 8) else '')\"";
@@ -124,7 +119,7 @@ static class Core
             string found = Run(attempt[0], attempt[1] + ask, 15, out code);
             if (found != null && code == 0 && found.Trim().Length > 0 && File.Exists(found.Trim())) { return found.Trim(); }
         }
-        // just installed, so not on this program's PATH yet: look where the installers put it
+        // Check the default installation folders for Python if PATH has no entry yet.
         List<string> places = new List<string>();
         places.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Python"));
         places.Add(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
@@ -231,10 +226,9 @@ static class Core
         catch { return false; }
     }
 
-    // What has to be done with Windows' permission, as one list of commands so that it is asked for once:
-    // the firewall rule, and the service that starts LED Studio with the PC and keeps it running.
-    // The service runs as an account of its own with no rights beyond this folder (and reading Python), not as
-    // the whole system; people who are signed in may start and stop it.
+    // Ask for Windows permission once to set the firewall rule and register the service.
+    // Use a service account with access to the installation folder and Python.
+    // Signed-in users can start and stop the service.
     static string AdminScript(string dir, string python, bool service, bool firewall, bool disable)
     {
         string q = "\"", account = "NT SERVICE\\" + Name, script = "@echo off\r\n";
@@ -271,7 +265,7 @@ static class Core
         return script + "netsh advfirewall firewall delete rule name=" + q + Name + q + " >nul 2>&1\r\n";
     }
 
-    // The ports the pages answer on: the Remote's, then LED Studio's.
+    // Return the Remote port and then the Studio port.
     public static int[] Ports(string dir)
     {
         int[] ports = { 8080, 8080 };
@@ -303,7 +297,7 @@ static class Core
         catch { return false; }
     }
 
-    // Is it LED Studio that answers on this port (by the name its server gives), and not some other program?
+    // Check the server response to identify LED Studio on this port.
     static bool IsLedStudio(int port)
     {
         try
@@ -321,13 +315,13 @@ static class Core
         return server.StartsWith("LEDStudio/") || server.StartsWith("Remote/");
     }
 
-    // Starts the server with no window if it is not already answering, and waits for it to come up.
+    // Start the server without a window if it is offline. Wait for its response.
     public static bool StartServer(string dir, int[] ports)
     {
         if (IsLedStudio(ports[1])) { return true; }
         if (Answers(ports[1]))
         {
-            // (something answers there that is not LED Studio: said, and not taken for it)
+            // Report that another program uses this port.
             Log(dir, "Port " + ports[1] + " is in use by another program, so the server cannot start on it. Close that program, or choose another port for LED Studio.");
             return false;
         }
@@ -357,13 +351,12 @@ static class Core
         return false;
     }
 
-    // Stops the server this folder's copy started. The server leaves its process number in server.pid; it only
-    // counts if that process is a Python that started just before the file was written.
+    // Stop the server for this installation. Read its process ID from server.pid.
+    // Accept it only if it identifies a Python process that started immediately before the file timestamp.
     public static bool StopServer(string dir)
     {
         string pidFile = Path.Combine(dir, "server.pid");
-        // The service is only stopped if it is this folder's: setting up a second copy somewhere else (as a test
-        // does) must not stop the one already running.
+        // Stop the service only if it belongs to this folder.
         bool stopped = ServiceInstalled() && ServiceIsFor(dir) && ServiceStop();
         try
         {
@@ -385,9 +378,9 @@ static class Core
         return stopped;
     }
 
-    // Asks the server to stop by itself, so that it can hand the lights back first: it looks twice a second for a
-    // file named server.stop in its folder. False if it has not gone within the time (an earlier version does not
-    // look for the file), and it is then ended the hard way.
+    // Request normal shutdown so the server can release the lights.
+    // The server checks for server.stop two times per second. Return false after the timeout.
+    // Earlier versions do not check this file. Use forced shutdown after a failed request.
     public static bool AskToStop(string dir, Process p, int seconds)
     {
         try { File.WriteAllText(Path.Combine(dir, "server.stop"), "stop"); } catch { return false; }
@@ -398,7 +391,7 @@ static class Core
     {
         try
         {
-            // Asking which of this PC's addresses would be used to reach the network. Nothing is sent.
+            // Get the local network address without sending a packet.
             using (Socket s = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
             {
                 s.Connect("192.0.2.1", 9);
@@ -408,13 +401,11 @@ static class Core
         catch { return "this PC's address"; }
     }
 
-    // ---------- installing ----------
+    // Installation
 
-    // Copies the program into dir. The effects that come with it are only added where they are not there
-    // already, so effects that have been changed stay as they are; and one that its owner deleted in LED Studio
-    // (the server keeps their names in studio\my-effects\.deleted) is not put back. Returns how many were added.
-    // A file marked read-only cannot be written over or deleted (a setup program taken out of a zip can be marked
-    // so, and the mark is copied along with it). The mark is taken off first.
+    // Copy the application to dir. Return the number of new bundled effects.
+    // Keep existing effects. Omit effects listed in studio\my-effects\.deleted.
+    // Remove the read-only attribute before a file replacement or deletion. A ZIP extraction can set this attribute.
     public static void Unlock(string file)
     {
         try
@@ -428,8 +419,8 @@ static class Core
 
     const string Marker = ".led-studio-install";
 
-    // BETA5 left these program files behind after a keep-data uninstall. Only
-    // replace the shipped copies, never an unrelated file with the same name.
+    // A BETA5 removal that kept user data could leave these application files.
+    // Replace a file only if its contents match the bundled copy.
     static readonly Dictionary<string, string> LegacyFiles = new Dictionary<string, string> {
         { "mapview.js", "ab420278f5fc0153f7072573641e019d04c17d59bbf3f5964c8c6eabd0aadec6" },
         { "wiring.py", "73accbe0b05505b797004f204a9639287bb906fc8d07af31696b37bbb2791372" },
@@ -466,7 +457,7 @@ static class Core
             if (!Regex.IsMatch(name, @"^(studio|scenes|library|previews|secure|logs|layout-backups|setup-backups|map-passes)$")) { return false; }
             LocalPath(dir, name);
         }
-        // All the old program folders were removed except for the user's effects.
+        // Earlier removal kept the user effects folder.
         if (Directory.GetFileSystemEntries(LocalPath(dir, "studio")).Length != 1) { return false; }
         bool hasEffects = false;
         foreach (string file in Directory.GetFileSystemEntries(effects))
@@ -479,7 +470,7 @@ static class Core
         return hasEffects;
     }
 
-    // Refuse a shared folder before even creating a log in it. The marker survives a keep-data uninstall.
+    // Reject a shared folder before log creation. The marker stays after a removal that keeps user data.
     public static string InstallFolder(string path)
     {
         string error = "Choose an empty folder or an existing LED Studio installation.";
@@ -491,7 +482,7 @@ static class Core
         if (Directory.GetFileSystemEntries(dir).Length == 0) { return dir; }
         string marker = LocalPath(dir, Marker);
         if (File.Exists(marker) && File.ReadAllText(marker) == Name) { return dir; }
-        // Older installers did not write a marker.
+        // Earlier installers did not write an ownership marker.
         if (IsInstalled(dir) && InstalledVersion(dir) != null && File.Exists(LocalPath(dir, "engine.py"))) { return dir; }
         if (RetainedDataFolder(dir)) { return dir; }
         throw new IOException(error);
@@ -563,7 +554,7 @@ static class Core
         t.InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
     }
 
-    // Runs a list of commands with Windows' permission (one prompt). False if the person chose No.
+    // Run the commands with one Windows permission prompt. Return false if the user selects No.
     static bool AsAdministrator(string script)
     {
         string file = Path.Combine(Path.GetTempPath(), "led-studio-setup.cmd");
@@ -579,8 +570,8 @@ static class Core
         finally { try { File.Delete(file); } catch { } }
     }
 
-    // The embedded package is the program's file list. This also covers new files in future releases.
-    // Everything in my-effects belongs to the owner, including presets they may have edited.
+    // Use the embedded package as the list of application files. This includes files in later packages.
+    // Treat every file in my-effects as user data, including bundled effects with user edits.
     static IEnumerable<string> ProgramFiles()
     {
         using (Stream packed = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
@@ -595,7 +586,7 @@ static class Core
         foreach (string name in new[] { "python-path.txt", "server.log", "server.log.old", "server.pid", "server.stop", "setup-log.txt" }) { yield return name; }
     }
 
-    // Which version the copy in a folder is, as its server.py says, or null if it cannot be told.
+    // Read the installed version from server.py. Return null if the version is unknown.
     public static string InstalledVersion(string dir)
     {
         try
@@ -718,8 +709,8 @@ static class Core
         return IsInstalled(DefaultDir) ? DefaultDir : null;
     }
 
-    // Does the whole installation, and writes what happened to the log. say() is told what is happening, with how
-    // far along it is (0 to 100).
+    // Install the application and write the result to the log.
+    // Send the current operation and progress from 0 to 100 to say().
     public static string Install(Options o, string python, Action<string, int> say)
     {
         o.Dir = InstallFolder(o.Dir);
@@ -822,14 +813,14 @@ static class Core
 
     public static string StudioAddress(int[] ports) { string home = HomeAddress(); return "http://" + (home.Contains(" ") ? "localhost" : home) + ":" + ports[1] + "/studio/"; }
 
-    // Asks Windows to show the page in the browser. False if Windows would not.
+    // Open the page in the default browser. Return false if Windows rejects the request.
     public static bool OpenPage(string address)
     {
         try { Process.Start(address); return true; } catch { return false; }
     }
 
-    // For the Start menu: there is no window of ours here. Never call this after a window of ours has closed
-    // (see Forward in the wizard).
+    // Use this entry point from the Start menu, without a launcher window.
+    // For an open installer window, see Forward.
     public static void OpenStudio(string dir)
     {
         int[] ports = Ports(dir);
@@ -866,9 +857,8 @@ static class Core
         if (own || (registered && !ServiceInstalled())) { AsAdministrator(RemoveScript(own)); }
     }
 
-    // The last step of uninstalling, to be called just before this program ends (after any message it shows).
-    // This program is one of the files to remove, and cannot delete itself while it runs: a hidden command waits
-    // for it to end, for up to a minute, and then does it.
+    // Schedule removal of the running executable before this process exits.
+    // A hidden process waits for a maximum of one minute for the installer to exit, then removes the file.
     public static void RemoveFiles(string dir, bool everything)
     {
         string exe = LocalPath(dir, InstalledExe);
@@ -888,7 +878,7 @@ static class Core
     }
 }
 
-// Keeps the server running: starts it, and starts it again whenever it stops. Used by the Windows service.
+// Start the server and restart it after failure for the Windows service.
 static class Keeper
 {
     static Process child;
@@ -917,8 +907,7 @@ static class Keeper
                 catch { }
             }
             if (stopping) { break; }
-            // It stopped by itself. Try again in a moment; if it keeps stopping straight away (something else has
-            // its port, say), try once a minute instead of spinning.
+            // Restart after a short delay. After repeated startup failures, wait one minute between attempts.
             quick = (DateTime.Now - began).TotalSeconds < 10 ? quick + 1 : 0;
             int wait = quick >= 5 ? 60 : 3;
             for (int i = 0; i < wait * 4 && !stopping; i++) { Thread.Sleep(250); }
@@ -933,7 +922,7 @@ static class Keeper
     }
 }
 
-// The Windows service: what makes LED Studio start with the PC, before anyone signs in, and stay running.
+// Windows service that starts before sign-in and keeps the server active.
 class StudioService : ServiceBase
 {
     public StudioService() { ServiceName = Core.Name; CanStop = true; CanShutdown = true; }
@@ -947,14 +936,14 @@ class StudioService : ServiceBase
     protected override void OnShutdown() { Keeper.Stop(); }
 }
 
-// The installer's window: a heading across the top, one step at a time in the middle, the buttons along the bottom.
+// Installer window with a header, the current step, and navigation buttons.
 class Wizard : Form
 {
     readonly Label title = new Label(), subtitle = new Label();
     readonly Panel body = new Panel();
     readonly Button back = new Button(), next = new Button(), cancel = new Button();
     readonly Options options = new Options();
-    // (For trying the update screens without touching a real installation: a folder to treat as the one found.)
+    // Use a test folder for the update screens without changes to the actual installation.
     readonly string existing = Environment.GetEnvironmentVariable("LED_STUDIO_SETUP_SEES") ?? Core.InstalledDir();
     readonly string was, action;
     RadioButton update, clean;
@@ -962,7 +951,7 @@ class Wizard : Form
     int step;
     bool busy;
 
-    // the controls that outlive their step
+    // Controls that stay on screen across steps.
     TextBox folder; CheckBox startup, firewall, desktop, openNow; ProgressBar bar; Label doing, pythonStatus; Button pythonInstall;
 
     const int Welcome = 0, Python = 1, Choices = 2, Working = 3, Done = 4;
@@ -1011,8 +1000,7 @@ class Wizard : Form
     bool needPython;
     float scale = 1F;
 
-    // Puts a control where it belongs. The numbers are for an ordinary screen; on a sharper one everything is
-    // made bigger by the same amount Windows makes the text bigger.
+    // Set the control position. Scale the base dimensions with the Windows text scale.
     void Place(Control c, int x, int y, int width, int height)
     {
         c.SetBounds((int)(x * scale), (int)(y * scale), (int)(width * scale), (int)(height * scale));
@@ -1201,8 +1189,8 @@ class Wizard : Form
         else if (step == Done)
         {
             if (!openNow.Checked) { Close(); return; }
-            // The page is opened while this window is still here. Once a program's last window has closed, Windows
-            // drops what it asks for next: the browser is never told, and a message box closes itself unseen.
+            // Open the browser before the last installer window closes.
+            // Windows can discard browser and message-box requests after the window closes.
             string dir = options.Dir;
             next.Enabled = false; openNow.Enabled = false; openNow.Text = "Opening LED Studio..."; busy = true; Cursor = Cursors.WaitCursor;
             Thread worker = new Thread(delegate()
@@ -1223,14 +1211,14 @@ class Wizard : Form
         }
     }
 
-    // For checking the last step without installing anything: shows it for the copy in dir and presses Finish.
+    // Test the last step for the installation in dir. Select Finish without installing.
     public void TryFinish(string dir)
     {
         options.Dir = dir;
         Shown += delegate { Show(Done); next.PerformClick(); };
     }
 
-    // For checking how the steps look without clicking through them: saves a picture of each.
+    // Save an image of each installation step without manual navigation.
     public void SavePictures(string where)
     {
         Directory.CreateDirectory(where);
@@ -1293,7 +1281,7 @@ static class Program
         if (Has(args, "--pictures")) { new Wizard().SavePictures(After(args, "--pictures")); return 0; }
         if (Has(args, "--silent"))
         {
-            // Installs without the window, for testing: --dir <folder> --no-startup --no-firewall --no-shortcuts --no-launch --clean
+            // For a test without the installer window, use --dir <folder> --no-startup --no-firewall --no-shortcuts --no-launch --clean.
             Options o = new Options();
             o.Dir = After(args, "--dir") ?? o.Dir;
             o.Clean = Has(args, "--clean");

@@ -1,290 +1,174 @@
-# Camera mapping: the test bench
+# Camera mapping tests
 
-`studio/js/mapper.js` works out where the parts of a light are from film of it: the light flashes a short code, a
-camera films it from one place (a flat map) or from several places round it (a 3D map). These tools try it on
-pretend lights filmed by a pretend camera, where the truth is known. None of them talks to a real light or camera,
-and none is part of LED Studio as it runs. The film tests use a recent version of Node. The device selection
-tests use Python 3 with its standard library.
+`studio/js/mapper.js` finds LED positions in camera recordings. The controller flashes a short code on the lights. One camera position gives a flat map. More camera positions give a 3D map.
 
-| Tool | What it does |
+The test tools use simulated lights and a simulated camera with known positions. They operate independently of LED Studio and do not connect to hardware. Use a recent version of Node.js for the recording tests. Use Python 3 and its standard library for the device selection tests.
+
+| Command | Function |
 | --- | --- |
-| `python tools/mapper/targets.py` | Tests device and scene selection, grouped LEDs, setup changes and saving a device map without moving its neighbors. |
-| `node tools/mapper/bench.mjs all` | Every case; exits 1 if any falls short of its mark. `geometry`, `flat` or `round` runs one group; `seeds=5` tries each case five times; `only=tree` picks cases by name. |
-| `node tools/mapper/stress.mjs` | One difficulty at a time (shake, grain, distance, glare, reflections, slow cameras, a late light), turned up until the reader fails. |
-| `node tools/mapper/look.mjs curtain 100 rough 2` | One film, closely: how each frame was steadied against what the camera really did, and which parts came out wrong. |
-| `node tools/mapper/walk.mjs dome 80 phone 4 90 1` | One walk round a light, closely: each film, the cameras the answer found, the error. |
-| `node tools/mapper/lit.mjs scene=tree parts=200 seeds=10 size=2` | Passes filmed as real ones are: a lit, cluttered room, hand-held, the film cut and the reader told when the code is due, as the phone does it. `reader=tools/mapper/saved/...` reads with another copy of the mapper, to set one against another. |
-| `node tools/mapper/steady.mjs map-passes` | Real passes kept by the server: the 3D map from the first 2, 3, 4... of each session, how well it fits, how long it took, how far lights moved from one map to the next. `solver=tools/mapper/saved/...` for another copy of the mapper. |
-| `node tools/mapper/recording.mjs` | Tests missing recorder events, stalled playback, cleanup and retrying the same film without flashing twice. |
+| `python tools/mapper/targets.py` | Tests device and scene selection, LED groups, and changes to setup. It checks that a device map save keeps the positions of other devices. |
+| `node tools/mapper/bench.mjs all` | Runs all cases and exits with code 1 if a case fails its limit. Use `geometry`, `flat`, or `round` for one group. Use `seeds=5` for five trials per case. Use `only=tree` to select cases by name. |
+| `node tools/mapper/stress.mjs` | Increases one test condition at a time until the decoder fails. Conditions include camera motion, noise, distance, glare, reflections, low frame rates, and light response delays. |
+| `node tools/mapper/look.mjs curtain 100 rough 2` | Analyzes one recording. It compares frame corrections with simulated camera motion and identifies position errors. |
+| `node tools/mapper/walk.mjs dome 80 phone 4 90 1` | Analyzes one series of recordings. It reports the passes, calculated camera positions, and error. |
+| `node tools/mapper/lit.mjs scene=tree parts=200 seeds=10 size=2` | Simulates a hand-held camera in a bright room with background objects. The test uses the same recording limits and expected code time as the phone. Set `reader=tools/mapper/saved/...` to compare decoders. |
+| `node tools/mapper/steady.mjs map-passes` | Recalculates 3D maps from the first two, three, four, or more passes in each saved session. It reports fit, calculation time, and LED movement between maps. Set `solver=tools/mapper/saved/...` to compare solvers. |
+| `node tools/mapper/recording.mjs` | Tests missing recorder events, stalled playback, cleanup, and a second attempt with the same recording and one flash sequence. |
 
-`sim.mjs` holds the pretend lights (a strip round a window, lights along the eaves, a curtain, bulbs over a patio, a
-net over a shrub, a string up a tree, a cone tree of wire, a string round a bush) and the pretend camera, which adds
-what a real phone does: blur and glare round each LED, grain, a wandering hand, exposure that breathes, frames caught
-half way through a change, a light that answers late, a reflection in wet ground, a street lamp, a television and a
-passing car, and the far side of a solid thing hidden by it. Three cameras are built in: `EASY` (a tripod in the
-dark), `PHONE` (an ordinary hand-held phone) and `ROUGH` (a shaky hand, a slow camera, everything in shot).
+`sim.mjs` simulates these lights.
 
-## How the mapping works
+- Window strip and lights along a roof edge
+- Light curtain and patio bulbs
+- Light net on a shrub and a string around a bush
+- Light string on a tree and an open wire cone tree
 
-1. **The code.** Every part of the light has a number. In each step, the parts whose number has a given bit set are
-   lit; in the next step, exactly the others. A pixel that is brighter in a step than in its opposite has that bit
-   set, and the bits spell the number. Half the light is lit in every step, which keeps a phone's exposure steady,
-   and 100 parts need only 14 steps (about 10 seconds). Before the code comes on, off, on, off, by which the film is
-   lined up with the steps whenever the camera was started.
-2. **Reading a film** (`readFilm`). Find the pixels that flash; line the film up with the steps; steady the frames
-   against the hand (whatever is lit in a step is lit in the all-on picture, so a frame is slid to where none of its
-   light falls where that picture is dark); keep only the pixels that follow the on, off, on, off (a television does
-   not); read each pixel's number; gather each number's bright pixels into the part's place in the picture.
-3. **One place: a flat map** (`flatMap`). The picture is the map.
-4. **Several places: a 3D map** (`solve3d`). The same part seen from different places gives lines of sight that
-   meet where the part is. Where the camera stood each time is not known, so every sensible guess at how the person
-   walked round is tried, each is refined until cameras and parts agree with what was seen, and the best is kept;
-   or, where the passes share enough lights to check each other, the answer is built up pass by pass (see "From
-   passes to a 3D map" below). A part seen from one place only is put along its own line of sight.
+The simulated camera adds blur, LED glare, noise, hand motion, exposure changes, and frames during flash transitions. Test scenes can add light response delays, ground reflections, street lamps, televisions, and moving cars. Solid objects can hide LEDs behind them.
 
-## What the bench measured (December 2026, pretend lights only)
+The test includes three camera profiles. `EASY` uses a tripod in the dark. `PHONE` simulates a standard hand-held phone. `ROUGH` adds more camera motion, a low frame rate, and background objects.
 
-Reading one film, in pixels of a picture 480 wide (three films a case):
+## Map calculation
 
-| Camera | Parts found, of those in view | Usual miss | Parts badly out |
+1. **Flash code.** Each LED position has a number. For each bit, one step turns on the LEDs with that bit set. The next step turns on the other LEDs. A pixel that is brighter in the first step has that bit set. The bits give the LED number. Each bit step lights about half the LEDs to keep the exposure stable. A 7-bit white code for 100 LEDs has 14 bit steps. With synchronization flashes, it takes approximately 10 seconds. The initial on, off, on, off sequence aligns the recording with the flash steps.
+2. **Recording decoder (`readFilm`).** The decoder finds pixels that flash and aligns the recording with the steps. It uses the all-on frame to correct camera motion. A correctly aligned frame places lit pixels within the lit area of the all-on frame. The decoder keeps pixels that follow the synchronization sequence. It reads the LED number at each pixel. It groups bright pixels with the same number to find each LED position.
+3. **Flat map (`flatMap`).** One camera view gives the 2D coordinates for the flat map.
+4. **3D map (`solve3d`).** Lines of sight from multiple views meet at an LED position. The solver tests possible camera paths because it has no measured camera positions. It adjusts the camera and LED positions for each path and selects the best fit. When passes share sufficient LEDs, it can add one pass at a time. See [3D map from multiple passes](#3d-map-from-multiple-passes). The solver puts an LED from only one view on its line of sight.
+
+## Simulation results from December 2026
+
+The single-pass tests used three recordings per case. Measurements use pixels of an image 480 pixels wide.
+
+| Camera | Visible LEDs found | Typical position error | Large position errors |
 | --- | --- | --- | --- |
-| Tripod in the dark | 100% | 0.2 px | none |
-| Ordinary hand-held phone | 95 to 100% | 0.2 to 0.6 px (1.1 px for a part as long as a curtain's drop) | 0 to 4 in 100 |
-| Rough (shaky, slow, a television, a car and a reflection in shot) | 85 to 100% | 0.2 to 0.9 px | up to 10 in 100 |
+| Tripod in the dark | 100% | 0.2 px | None |
+| Standard hand-held phone | 95 to 100% | 0.2 to 0.6 px (1.1 px for an LED with a smear as long as a curtain drop) | 0 to 4 per 100 LEDs |
+| Rough profile with a television, a car, and a reflection | 85 to 100% | 0.2 to 0.9 px | Up to 10 per 100 LEDs |
 
-A 3D map from walking round, as a share of the light's size:
+The 3D tests measure position error as a percentage of the light's size.
 
-| Light | Places filmed from | Usual error | Parts within 5% |
+| Light | Camera positions | Typical error | LEDs within 5% |
 | --- | --- | --- | --- |
-| String up a tree (100 parts) | 4, a quarter turn apart | 0.6% | 97% |
-| String up a tree | 6 | 0.3% (0.5% with the rough camera) | 99 to 100% |
-| String round a bush (40 parts) | 5 | 0.7% (0.9% rough) | 98 to 100% |
-| Net over a shrub (80 parts, far side hidden) | 4 | 1.5% (1.7% rough) | 75% |
-| Net over a shrub | 6 | 0.6% | 83% |
-| Bulbs over a patio (15 parts), from one side | 3 | 2.0% | 100% |
-| Cone tree of wire (see-through) | 4 | 2.4% | 73% |
+| String on a tree (100 LEDs) | 4, at 90-degree intervals | 0.6% | 97% |
+| String on a tree | 6 | 0.3% (0.5% with `ROUGH`) | 99 to 100% |
+| String around a bush (40 LEDs) | 5 | 0.7% (0.9% with `ROUGH`) | 98 to 100% |
+| Net on a shrub (80 LEDs, hidden rear side) | 4 | 1.5% (1.7% with `ROUGH`) | 75% |
+| Net on a shrub | 6 | 0.6% | 83% |
+| Patio bulbs (15 bulbs) | 3, from one side | 2.0% | 100% |
+| Open wire cone tree | 4 | 2.4% | 73% |
 
-Where the reader stops coping (`stress.mjs`; the first figure is fine, the second fails):
+`stress.mjs` measures where the decoder starts to fail.
 
-| Difficulty | Copes with | Fails at |
+| Test condition | Passes at | Fails at |
 | --- | --- | --- |
-| Hand shake | 2.5 px of wander (in a 480 px picture) | 4 to 6 px |
-| Film grain | 20 of 255 | 30 on a dense light |
-| The light small in the picture | a strip at a third of the picture's width | a strip at a fifth; a dense string at half |
-| Out of focus | LEDs 4 px across on a strip | 6 px; a dense light at 2.5 px |
-| Glare round LEDs, white-out | twice ordinary on a dense light, far more on a strip | a dense light at five times |
-| Dim light | a fifth of ordinary brightness on a strip | a tenth; a dense light at a fifth |
-| Camera speed | 10 to 60 frames a second | (none found) |
-| Light answering late, unevenly | 0.3 s | 0.4 s (nearly a whole step) |
-| Light fading between steps | 0.3 s | (none found) |
-| Reflection in the ground, television, passing car | all tried | (none found) |
+| Camera motion | Motion of 2.5 px in a 480 px image | 4 to 6 px |
+| Image noise | 20 of 255 | 30 for a dense light |
+| Small light in the image | Strip covers one third of the image width | Strip at one fifth, dense string at one half |
+| Loss of focus | LEDs 4 px wide on a strip | 6 px on a strip, 2.5 px on a dense light |
+| LED glare and saturation | Twice the standard glare on a dense light, much more on a strip | Five times the standard glare on a dense light |
+| Low brightness | One fifth of the standard brightness on a strip | One tenth on a strip, one fifth on a dense light |
+| Camera frame rate | 10 to 60 frames per second | None in these tests |
+| Uneven light response delay | 0.3 s | 0.4 s, almost one full step |
+| Light fade between steps | 0.3 s | None in these tests |
+| Ground reflection, television, moving car | All test conditions | None in these tests |
 
-Known limits: a cone of wire is seen straight through, so LEDs on its far side sit behind LEDs on its near side and
-about a fifth of its parts cannot be told apart in any one film; a solid thing filmed from three places has most of
-its parts seen from one place only, and their depth is then a guess; nothing here has been filmed with a real
-camera yet.
+On an open wire cone, front LEDs can overlap rear LEDs in the image. One recording cannot separate approximately one fifth of its LEDs. Three views of a solid object show most LEDs in only one view. The solver can only estimate their depth. These results use simulations. Later tests with a real camera appear below.
 
-## What to tell a person filming
+## Camera position
 
-- Stand so the whole light is in the picture, and keep the phone as still as you can for the ten seconds.
-- For a 3D map film from at least four places round the light (six for a solid thing such as a shrub), moving the
-  same way each time. Telling the solver which way you moved (`way`) rules out a mirror image, which can otherwise
-  come out when the light is small in the picture.
-- Two places are not enough to tell how far round you moved; say so (`turn`), or film from a third.
+- Frame the full light. Keep the phone as stable as possible for the ten-second pass.
+- For a 3D map, record from at least four positions around the light. Use six positions for a solid object such as a shrub. Move in the same direction between passes. Set `way` to give the solver the direction. This prevents a mirror image when the light occupies a small part of the frame.
+- If you use only two positions, set `turn` to give the solver their angular separation. You can also record from a third position.
 
-## Where it runs for real: the mobile view
+## Camera mapping in the Remote
 
-The mapping screen is in the mobile view, not in LED Studio: "Timers and more" > "Map the lights with this phone's
-camera" (`mapview.js`, fetched only when asked for). It needs the camera, and a phone hands a page its camera only
-over a secure connection, so the server also answers on a secure port with a certificate it makes for itself
-(`secure.py`; the Remote's port + 363, so 8443 beside 8080; `--secure-port` to choose, 0 for none). The first visit
-from each phone shows a "not private" warning to tap through, because no phone can know a home-made certificate.
+Open the camera mapping command in the Remote settings. The Remote loads `mapview.js` when you open the mapping page. Use HTTPS to give the browser camera access. The server uses a self-signed certificate from `secure.py`. With the default HTTP port 8080, the HTTPS port is 8443. Use `--secure-port` to select a port. Set it to 0 to disable HTTPS.
 
-What the server does for it (`engine.py`, "mapping the lights with a camera"): says what the scene's parts are
-(`GET api/map`), flashes the steps the page sends, each for as long as it says (`POST api/map/flash`; whatever was
-playing stops and comes back afterwards), and keeps the finished map (`POST api/map/save`; the map it replaces is
-backed up like any other).
+A phone can show a certificate warning on its first connection. Before you accept the certificate, make sure that the address is correct for your server.
 
-(While it was being made, a server started in a test mode had pretend lights and the screen a pretend camera,
-`sim.mjs` itself, to try the whole path without a real light. Both were taken out before release.)
+The scene engine in `engine.py` provides these endpoints.
 
-## Several passes, one flat map
+- `GET /api/map` returns details of the LEDs in the scene.
+- `POST /api/map/flash` displays the flash steps from the page for the specified times. Playback pauses and resumes after the pass.
+- `POST /api/map/save` saves the new map. The server makes a backup of the previous map.
 
-One film seldom catches all of a light of an odd shape, or one partly behind something. So the screen takes
-passes: after each it says how many lights are found so far, and "Do another pass" films again from wherever shows
-the rest. For a flat map the passes are put together by `stackViews` (mapper.js): the first pass's picture is the
-map; a light it found stays exactly where it found it; a later pass adds only lights not placed yet, carried
-across by the lights it shares with the map (first the one squeeze and tilt that fits them all, which is exact for
-a flat light, then what the shared lights nearest by are still off by). A pass that shares fewer than four lights
-with the rest cannot be laid against them and is left out of the flat map (it still counts for a 3D one).
+An earlier test mode used simulated lights on the server and the simulated camera from `sim.mjs` in the browser. The project removed this mode before release.
 
-`node stack.mjs` tries it on pretend films, with a stretch of the wire missing from each. Measured (three seeds,
-phone-like films, against the first film's own reading of the lights taken out of it): lights the first pass found
-never moved; added lights were usually 0.3 to 2 px off in a 480 px picture, the worst one in twenty 1 to 10 px.
-Two things make it worse: little shared between passes with the new lights far beyond the shared ones (eaves with
-40% of the run beyond: 2.6 px usual, 13 px worst), and a light with real depth filmed from places far apart
-(bulbs over a patio: 16 px), which is what the 3D map is for.
+## Flat map from multiple passes
 
-The camera's picture stays in the page from the moment the camera starts (shown or hidden, never taken out): a
-phone stops a video that leaves the page, which froze the picture after the first film when this was first tried
-on a real phone.
+Use more passes if one view does not show all the LEDs. After each pass, the mapping screen shows the total number of LEDs it found. Select **Do another pass**. Move the phone to a position that shows more LEDs.
 
-## Flashing in colors
+`stackViews` uses the first image as the flat map. A later pass adds only LEDs with no position in the current map. The mapper uses shared LEDs to align the new pass with the map. It first fits an affine transform, which gives an exact fit for a flat light. It then adjusts each new position with the remaining errors of nearby shared LEDs. A pass with fewer than four shared LEDs contributes only to the 3D map.
 
-`flashPlan(parts, { color: true })`: each step shows every light in one of eight colors, red, green and blue each
-carrying one bit of its number, so 600 lights take 4 steps and their opposites in place of 10: about 7 seconds
-of flashing in place of 12.5, and that much less time for the hand to drift. The film is then kept in colors and
-read color by color. On pretend films it reads as well as white, at full brightness and at 40%
-(`node bench.mjs flat color=1 level=0.4`), and it reads on real ones. The mapping screen flashes in colors, at a
-brightness the person sets.
+Run `node stack.mjs` to test recordings with a missing part of the light in each pass. The test used three seeds with the phone profile. It compared the positions of omitted LEDs with their positions in the original first pass. The LEDs found by the first pass kept their positions. Added LEDs had typical errors of 0.3 to 2 px in a 480 px image. The 95th-percentile error was 1 to 10 px.
 
-## What the phone sends
+Errors increase if new LEDs are far from a small set of shared LEDs. A roof-edge case with 40% of the LEDs beyond the overlap had a typical error of 2.6 px and a maximum of 13 px. Depth also increases the flat map error for views from different angles. The patio bulb case had an error of 16 px. Use a 3D map for lights at different depths.
 
-The film never leaves the phone. Each kept pass sends what it came to (`api/map/pass`: where in the picture each
-light was found and how surely, in numbers; about 5 to 60 KB), kept in `map-passes/` beside the scene's
-files. `node passes.mjs [out=<folder>] <pass.json> ...` works the map out again from them. A pass that could not
-be read sends why, in numbers too: what the reader went by (`trace`) and how bright each frame was.
+The page keeps the camera video element attached from startup. It can hide the element between passes. A phone can stop the video if the page removes the element. This caused the image to stop after the first pass in an early phone test.
 
-## What real films taught
+## Color flash code
 
-Everything above was first worked out on pretend films. Real ones, taken with a phone in the hand of a string of
-several hundred lights in a lit room, were harder in ways the pretend camera had not thought of. What they showed,
-and what was changed for each:
+Use `flashPlan(parts, { color: true })` for a color flash sequence. Each step uses eight colors. The red, green, and blue channels each carry one bit of the LED number. For 600 LEDs, the color code uses four steps and their complements. A 10-bit white code uses ten steps and their complements. The color sequence takes approximately 7 s instead of 12.5 s, which limits camera motion.
 
-**Reading a film**
+The decoder reads the red, green, and blue channels independently. Tests found equivalent results for the color and white codes at full brightness and 40% brightness. Run `node bench.mjs flat color=1 level=0.4` to test the lower brightness. The color code also works with real recordings. Set the brightness in the mapping screen.
 
-- **Which sightings to believe.** Two films of the same lights are tied by one rule (`agreeing` in mapper.js: the
-  rule most shared lights keep, found by trying eight at a time). A light that breaks it was misread in one film
-  or the other. `checkViews` sorts every light by it: not found, found but not agreed, agreed by two films. That
-  is what the screen shows as red, yellow and green.
-- **A looser reader.** With that check to catch misreadings, the reader lets fainter and less certain lights
-  through (`sureFrom` 0.05, `faint` 0.02), and finds half as many again. The bench is no worse for it.
-- **The hand is followed.** A hand does not only tremble: over a film it sinks or swings on, further than the
-  reader used to look. Each frame is now looked for round where the frame before it was found (`follow`), as far
-  in all as a sixth of the picture. Where that looks to have gone astray (nothing read, or the picture followed
-  further than a hand moves), the film is read a second time without it and whichever finds more is kept.
-- **The bar for "the code is in this film"** was set too high on pretend films (0.7). A real film read rightly
-  can follow the code at 0.57; a film with a piece of the code missing scores 0.1 or less. The bar is 0.45.
-- **The film holds the flashing and nothing else.** It used to run on after the code while the person, seeing
-  the lights go out, lowered the phone. The film now stops 0.3 s after the last white flash (`plan.filmed`; the
-  dark step after it is `spare`), the phone buzzes, and the camera's picture leaves the screen. A pass begins
-  with 3, 2, 1 over the camera's picture.
+## Pass data
 
-**The code the lights flash**
+The phone keeps the recording in memory. It decodes the recording when the flash sequence stops. It then releases the recording. The server receives numeric pass data only and has no endpoint to receive a recording or image.
 
-- **Whole sections blinked as one** when the numbers ran in the order of the wire, whose upper bits are the same
-  for long stretches; mixed up with nothing in common between neighbors, a pixel that sees one light in one step
-  and its neighbor in the next reads some third light anywhere on the string. Now (`walked`) neighbors differ in
-  one bit, so such a pixel reads one of the two; the bits take turns, so none stays the same for more than a
-  couple of dozen lights; and there are at least twice as many numbers as lights, so most misreadings are
-  nobody's number and are dropped.
+The phone sends the image position and confidence of each LED to `api/map/pass`. Each pass uses approximately 5 to 60 KB. The server saves these results in `map-passes/` next to the scene files. Run `node passes.mjs [out=<folder>] <pass.json> ...` to calculate the map again. If decoding fails, the phone sends the `trace` data and brightness for each frame.
 
-**Taking the film**
+## Results from real recordings
 
-- **Five pictures a second.** Each frame used to be copied out of the live camera into a canvas and read back on
-  the page's own thread while the lights flashed, which holds a warm phone to a few frames a second whatever its
-  camera can do. The film is now a recording (`recordClip`: MediaRecorder, the phone's own encoder, nothing done
-  to each frame while it runs), and its frames are read out afterwards (`clipFrames`: played back, held still on
-  each frame wanted, each with its own time in the film). The recording is held in memory only and let go when
-  its frames have been taken. If playback stalls, the phone tries the same film once more. Taking frames live
-  is the fallback for a browser that cannot record, or a choice for one pass after recording or playback fails.
-- **The progress display got into the film.** With the lights showing red, yellow and green between passes, each
-  film began with every light lit, where the reader takes whatever is before the code for dark. The page asks
-  for a full second of dark before the code (`lead`) and takes no frames from before that dark.
-- **A phone goes on using the page it loaded days ago.** The mapping screen and the reader are fetched afresh
-  each time the screen is opened, and name their build in what they send.
+Early tests used simulations. Later tests used a hand-held phone and a string of several hundred LEDs in a bright room. These tests identified problems that the simulations did not show.
 
-**Lining the film up with the code**
+### Recording decoder
 
-Most real passes that failed had been lined up with the code at the wrong moment, 0.3 to 1 s from where it was.
-In colors the code is as bright in one step as in the next, so all there is to go by is the white flashes at
-either end. The reader went by the pixels that swing most, which in the dark are the lights; in a lit room a
-moving hand makes the edges of everything swing as much. But the code is plain to see in how bright the whole
-picture is from frame to frame, and the page knows when it asked for the code. So:
+- **Pass agreement.** `agreeing` uses samples of eight shared LEDs to find a geometric relation between views. The best relation agrees with the largest number of shared LEDs. An LED that fails this check has an incorrect position in at least one pass. `checkViews` classifies each LED. Red means no pass found it. Yellow means a pass found it but another pass has not confirmed it. Green means two passes agree.
+- **Detection limits.** With the agreement check, the decoder can accept lower brightness and confidence. It uses `sureFrom` of 0.05 and `faint` of 0.02. This change finds approximately 50% more LEDs in real recordings. The simulation tests show no decrease in performance.
+- **Camera motion.** `follow` searches for each frame near the previous frame's position. The total search can reach one sixth of the image width. If decoding fails or the motion is too large, the decoder tries again without `follow`. It keeps the result with more LEDs.
+- **Code acceptance.** The simulation limit was 0.7. A correct pass from a real camera can score 0.57. A pass with a missing part of the code scores 0.1 or less. The current limit is 0.45.
+- **End of recording.** The phone stops recording 0.3 s after the last white flash. See `plan.filmed`. The last dark step is `spare`. The phone vibrates and hides the camera image. A pass starts with a countdown of 3, 2, 1 on the camera image.
 
-- the page tells the reader when the code was asked for (`expect`). Lights begin a little after that, 0.02 to
-  0.27 s in the passes measured and 0.18 s as a rule, never before. The start is looked for from 0.15 s before
-  to 0.5 s after;
-- it is looked for three ways: by the whole picture's brightness with its slow changes taken out, by the pixels
-  that swing most, and failing both at the usual 0.18 s after it was asked for;
-- each is put to the test in turn, and the first that is plainly right is taken: it shows plenty of the light's
-  own pixels (on in every all-on step, off in every all-off one: thousands for a right start, a few dozen for a
-  wrong one), the film then follows the code well, and it is not lined up at the very edge of the search;
-- the moment the phone notes is the moment the server's answer reaches it, so over a slow connection the code
-  began sooner than noted: if nothing near the noted moment is plainly right, the code is looked for once more
-  from 0.7 s before to 0.9 s after. `lit.mjs answer=0.7` films that.
+### LED numbers
 
-A pretend room (`LIT` in sim.mjs: bright, full of hard-edged things, walls that take up the lights' glow, a hand
-that wanders and sinks) could not be made to fool the old line-up the way real ones did: what it is in a real
-film that leads the swinging pixels astray is not known. That change rests on the brightness numbers real failed
-passes sent, not on a pretend film that fails without it.
+Sequential numbers leave their high bits constant along long sections of a string. The LEDs in a section can then flash together. Fully mixed numbers can decode to the number of an unrelated LED when a pixel receives light from adjacent LEDs at different steps.
 
-**From passes to a 3D map**
+`walked` assigns numbers that differ by one bit between adjacent LEDs. A pixel between two adjacent LEDs can then decode to one of those LEDs. The changing bit varies along the string. A bit has a constant value for approximately two dozen LEDs at most. The code uses at least twice as many numbers as LEDs. The decoder discards readings with an unused number.
 
-- **The map's depth ran the wrong way.** The mapper counted depth towards the camera; in LED Studio's maps it
-  grows away from the viewer (a light at the front has the smaller z). So a 3D map was drawn as a mirror image.
-  `toLayout` turns depth round as it makes the map. (For a while a "mirror" button swapped left and right
-  instead, which gave the right shape facing backwards and made flat maps truly mirrored. It is gone.)
-- **Each round of `agree` took minutes** for a few hundred lights, solving one table of every camera and every
-  point against every other. Each point is now worked out of the table on its own first, as is usual for this
-  sum, leaving a small table for the cameras: under a second for the same answer.
-- **Maps changed from one pass to the next.** `solve3d` guessed how the person had walked (in a ring, so far
-  round each time), put the cameras there, and let everything settle at once. A person in a room goes wherever
-  shows the lights, and the settling then ends somewhere else as often as not: lights moved by a tenth of the
-  map's size and more when a pass was added. The answer is now built up pass by pass (`buildUp`): the two passes
-  that place most lights well between them are taken first (`standings`); each other pass is then placed by the
-  placed lights it sees, wherever it was taken from (`resect`); the lights it adds are placed; all is settled a
-  little. Maps then move by a thousandth of their size from one pass to the next. A pass that cannot be placed
-  is left out and said to be. Where two passes place fewer than forty lights between them (a light of few
-  parts), the guess-and-settle way is kept: it serves those better.
-- **A pass could be placed on the wrong side of the lights.** A pass is placed by the placed lights it sees,
-  and those are often a narrow patch, nearly flat. A flat patch looks the same from two places, one each side of
-  it; working a place out straight from six points cannot be done when the points are flat, and settling from
-  where another camera stood ends on whichever side that camera was. On a pretend tree filmed from six places
-  that put three cameras beside the first one where they belonged on the far side, with what was seen still
-  fitting to 0.6 of a pixel: lights out by 19% of the tree's size. Now, for each place found, the place that
-  mirrors it in the patch is made too, and the one is taken that accounts for most of the pass's sightings, the
-  lights not yet placed among them. The same tree: out by 0.3%.
-- **The lens is not known.** Phones differ widely (one came out at half the picture's longer side, about 90
-  degrees across, where the solver had started from 0.78), and two passes alone hardly say what it is. The
-  answer is built from three lenses in turn (0.72, 1.0, 0.5) and the best kept, and the lens is remembered on
-  the phone once four passes have agreed on it (`lensHint`).
-- **Lights seen from one place only.** Where passes check each other, a light seen in one pass alone was
-  believed only if its line of sight passed near the straight run between the placed lights either side of it
-  on the wire. Where a whole stretch of the wire is seen from one place (the side of a solid thing only one pass
-  faces), that run cuts through the thing, and none of the stretch was placed. Such a light is now also believed
-  if it sits beside a wire-neighbor in its own pass's picture (a misreading lands anywhere, not beside its
-  neighbors), and is put on its own line of sight, as far off as the wire is there going by the placed lights
-  either side. (Taking that distance from whatever is beside it in the picture did better on a pretend dome and
-  worse on a real string, where near strands hang in front of far ones.) A pretend dome from three places: 91%
-  of its parts placed where it was 57%.
-- **Filmed from one place.** When every pass is filmed from about the same place there is nothing to tell depth
-  by, and the map's depth changes with every pass added. The map's screen says so, and to move round the lights
-  between passes.
+### Video capture
 
-The mapper as it stood before the last round of these changes is kept whole in
-`tools/mapper/saved/mapper-2026-12-10-before-improvements.js`; `lit.mjs` and `steady.mjs` take it by name, so the
-two can be set against each other.
+- **Frame rate.** Live frame copies to a canvas and reads on the page thread restricted a warm phone to approximately five frames per second. `recordClip` uses the browser's `MediaRecorder` to capture video. `clipFrames` plays the recording and reads the necessary frames with their timestamps. The browser releases the recording after frame extraction. If playback stops, the phone tries the same recording again. Use live capture if the browser cannot record. You can also select live capture for one pass after a recording or playback failure.
+- **Dark interval.** The red, yellow, and green progress display can light the full string before the flash sequence. The decoder uses the frames before the code as its dark reference. The page adds a one-second dark interval before the code. See `lead`. The page ignores earlier frames.
+- **Cached code.** The Remote loads the mapping page and decoder again each time you open the page. Pass data includes their build version.
 
-## The film is never kept
+### Flash synchronization
 
-The film of a pass is held in the phone's memory while it is being taken, read there the moment the flashing
-stops, and let go at once: the places of the lights are all that is left of it. No film is sent to the server,
-and the server has nothing that would take one; nor is any picture. So what goes wrong with a real film has to
-be worked out from the numbers the phone sends of each pass (`map-passes/`, read by `passes.mjs`) and from the
-bench.
+In most failed real passes, the detected start time was 0.3 to 1 s from the correct time. The color steps have approximately equal brightness. The white flashes at the two ends supply the timing reference. In a bright room, camera motion can cause brightness changes at the edges of objects. These changes can affect the search for pixels with the largest changes.
 
-## The camera's full size
+The decoder uses the expected start time and changes in average frame brightness. It applies these checks.
 
-The phone films as large as its camera gives (full HD is asked for), as far as its memory can hold a film of that
-size until it is read: thirteen frames a second in place of every frame (the code needs no more), a frame in colors
-packed to one and a half values a pixel (`packFrame`: brightness for every pixel, two color values for every square
-of four, as cameras pack pictures themselves), and whatever still would not fit filmed a little smaller. The
-reader takes any size: what it measured in pixels of a 640-long picture it now measures in `hop`s, and it looks for
-a frame's slide hop by hop before putting it right to the pixel.
+1. The page gives the decoder the expected time in `expect`. Measured delays are 0.02 to 0.27 s, usually 0.18 s. The first search starts 0.15 s before the expected time and ends 0.5 s after it.
+2. The decoder first checks average frame brightness after it removes slow changes. It then checks pixels with the largest changes. If necessary, it tries the time 0.18 s after the expected start.
+3. The decoder uses the first start time that passes its checks. It checks for many pixels that follow all-on and all-off steps. Correct starts have thousands of such pixels. Incorrect starts have only a few dozen. It also checks the code score and rejects a start at the edge of the search range.
+4. The phone records the time when it receives the server reply. A slow connection can make that time late. If the first search fails, the decoder searches from 0.7 s before the expected time to 0.9 s after it. Run `lit.mjs answer=0.7` to simulate this delay.
 
-`node hires.mjs` films pretend lights at 480x270 as the bench does, then at 1440x810 and 1920x1080 with the hand
-wandering that many times further, at thirteen frames a second, in colors, packed: the same lights found, as near
-or nearer (0.1 to 0.6 px of the small picture), read in 1.2 to 2.3 seconds on a desktop.
+The `LIT` profile in `sim.mjs` adds sharp edges, bright walls, and hand motion. This profile did not reproduce the original error. The synchronization change uses brightness data from failed real passes.
 
-Real films, which come at about this size, read as the pretend ones do.
+### 3D map from multiple passes
+
+- **Depth direction.** The mapper counts depth toward the camera. In an LED Studio map, depth increases away from the viewer. A front LED has a smaller z value. `toLayout` reverses depth when it makes the map. The project removed an earlier left-right mirror button because it reversed flat maps and made 3D maps face backward.
+- **Calculation time.** Earlier versions of `agree` solved one system for all cameras and points. One iteration took minutes for several hundred LEDs. The current version eliminates each point from the system first. It then solves the smaller system for the cameras. An iteration takes less than one second for the same result.
+- **Map stability.** Earlier versions initialized the cameras on a ring and calculated all positions together. An additional pass could move LEDs by 10% of the map size or more. `buildUp` now adds passes in sequence. `standings` selects the two passes that place the most LEDs with good confidence. `resect` finds each new camera position from LEDs with existing positions. The solver adds the new LEDs and adjusts the fit. Between passes, map movement is approximately 0.1% of the map size. The mapper reports passes that it cannot place. If the initial pair places fewer than 40 LEDs, it uses the original path search.
+- **Camera position ambiguity.** A small, nearly flat group of LEDs can fit camera positions on opposite sides of the group. A direct calculation from six points fails if the points are coplanar. An initial estimate from another camera can also put the new view on the wrong side. In one simulated tree test, three of six cameras ended up on the wrong side. The fit was 0.6 px, but the LED error was 19% of the tree size. The solver now tests the reflected position for each candidate. It selects the position that agrees with the most LEDs, including those without 3D positions. In the same test, the position error was 0.3%.
+- **Lens estimate.** Different phones have different focal lengths. One phone had a focal length of approximately half the longer image side, equivalent to approximately 90 degrees. The original estimate was 0.78. Two passes give little data to estimate the lens. The solver tests values of 0.72, 1.0, and 0.5 and selects the best fit. The phone saves the `lensHint` after four passes agree.
+- **LEDs in one view.** Earlier versions accepted a single-view LED only if its line of sight passed near the line between adjacent LEDs with known positions. The line can cross a solid object, so a full section of LEDs on one side can fail the test. The solver now also accepts an LED if its image position is near a neighbor on the wire. It puts the LED on its line of sight at a depth from the adjacent known LEDs on the wire. Depth from nearby image positions gave worse results on real strings with overlapping strands. In a three-view simulation of a dome, placement increased from 57% to 91% of the LEDs.
+- **Insufficient separation.** Views from approximately the same position give insufficient information to find depth. The depth can change when you add a pass. If the mapping screen reports this condition, move around the lights before the next pass.
+
+The previous mapper is in `tools/mapper/saved/mapper-2026-12-10-before-improvements.js`. Use it with `lit.mjs` or `steady.mjs` to compare results.
+
+## Camera resolution
+
+The phone requests full HD and uses the largest size that fits in memory. It keeps 13 frames per second. `packFrame` stores one brightness value per pixel and two color values per 2 × 2 pixel block. This uses 1.5 values per pixel. The phone uses a lower resolution if the recording needs more memory.
+
+The decoder uses `hop` units instead of fixed pixels from an image with a longest side of 640 px. It first corrects frame motion in steps of one hop. It then corrects the remaining motion to pixel accuracy.
+
+`node hires.mjs` simulates images of 480 × 270, 1440 × 810, and 1920 × 1080 pixels. It uses 13 frames per second and packed color. It increases the simulated camera motion in proportion to image size. The decoder finds the same LEDs with equal or better accuracy. Errors are 0.1 to 0.6 px at the scale of the small image. Processing takes 1.2 to 2.3 s on a desktop computer. Real recordings at similar resolutions give similar results.

@@ -1,16 +1,12 @@
-"""Talking to a Hue bridge: finding one, being let in, what is on it, and streaming colors to an entertainment area.
-
-A bridge lets a program in after its button has been pressed, and gives it two keys: one for ordinary requests
-(the "application key") and one for streaming (the "client key"). Colors are streamed to an *entertainment
-area*, which the owner makes in the Hue app. An area is a list of channels, each with a position; a bulb is one
-channel and a strip that can show several colors is several, so everything here works in channels and never
-needs to know what kind of light is behind one.
-
-Only what the Hue app and Hue Sync themselves do is done here: reading, and starting and stopping a stream.
-Nothing on the bridge is renamed, regrouped or deleted. While a stream runs, the bridge keeps the lights in it
-away from switches and the app. When it stops the bridge leaves them showing the last colors that were sent, so
-a Stream notes how every light was set before it starts and puts that back when it closes (found on a real
-bridge: without this, bulbs stayed on the last color sent).
+"""Find and pair Hue bridges. Read device data and stream colors to an entertainment area.
+The bridge allows pairing after a button press. It supplies an application key and a client key.
+Use the application key for standard requests. Use the client key for streaming.
+The user creates an entertainment area in the Hue app. An area lists channels and their positions.
+A bulb uses one channel. A strip with multiple colors can use more than one channel.
+This module reads the configuration and starts and stops streams. It keeps names, groups, and resources unchanged.
+During a stream, the bridge prevents switches and the Hue app from setting the lights.
+When a stream ends, the bridge leaves the last colors on the lights.
+Stream saves the light settings at startup and restores them when it closes.
 """
 import http.client
 import json
@@ -28,7 +24,7 @@ except ImportError:                                 # a Python built without it:
 
 import dtls_psk
 
-# The ports a bridge uses. They can be moved for testing against a pretend bridge on the same machine.
+# Bridge ports. Tests can use other ports for a simulated bridge on the same computer.
 HTTPS_PORT = int(os.environ.get("LED_STUDIO_HUE_HTTPS", 443))
 STREAM_PORT = int(os.environ.get("LED_STUDIO_HUE_STREAM", 2100))
 APP_NAME = "led_studio#server"                      # how this program is listed among the bridge's apps
@@ -36,8 +32,9 @@ _opener = None
 
 
 def _direct():
-    """Opens addresses on the home network straight, never through a proxy. A bridge's certificate is one of its
-    own making, so it is not checked."""
+    """Connect directly to local network addresses without a proxy.
+    Accept the bridge's self-signed certificate.
+    """
     global _opener
     if _opener is None:
         handlers = [urllib.request.ProxyHandler({})]
@@ -51,7 +48,7 @@ TRACE = None                                        # server.py puts the detaile
 
 
 def said(text):
-    """A line for the detailed log. A bridge's keys are never part of one."""
+    """Write a detailed log entry. Omit the bridge keys."""
     if TRACE:
         try:
             TRACE(text)
@@ -64,20 +61,20 @@ class HueError(Exception):
 
 
 class HueAuthorizationError(HueError):
-    """The bridge refused an existing key. Only a new button press can replace it."""
+    """The bridge rejected a saved key. Press the bridge button again to replace the key."""
 
 
 class HueAreaInUse(HueError):
-    """A different application is confirmed to own the area."""
+    """A different application controls the entertainment area."""
 
     def __init__(self):
         super().__init__("Another app is streaming to these lights. Stop it there first.")
 
 
-# ---------- finding a bridge and being let in (no key needed for either) ----------
+# Bridge discovery and pairing without a saved key.
 
 def bridge_info(ip, timeout=4):
-    """What the bridge at an address says about itself, or None if there is no bridge there."""
+    """Read bridge information at the address, or return None if no bridge replies."""
     try:
         with _direct().open("https://%s:%d/api/0/config" % (ip, HTTPS_PORT), timeout=timeout) as r:
             d = json.loads(r.read().decode())
@@ -91,8 +88,9 @@ def bridge_info(ip, timeout=4):
 
 
 def find_bridges(seconds=2.5):
-    """Addresses that answer the question bridges listen for on a home network (mDNS, "_hue._tcp"). Nothing
-    outside the network is asked. A bridge that stays quiet can still be added by typing its address."""
+    """Find addresses that reply to the local mDNS query for "_hue._tcp".
+    If a bridge does not reply, enter its address manually in the Setup Wizard.
+    """
     question = (b"\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"\x04_hue\x04_tcp\x05local\x00" + b"\x00\x0c\x80\x01")
     found = set()
     try:
@@ -124,11 +122,12 @@ def find_bridges(seconds=2.5):
 
 
 def pair(ip, timeout=6):
-    """Asks the bridge to let this program in. Returns {"key", "client_key"} once its button has been pressed in
-    the last half minute, or None while it has not."""
+    """Send a pairing request.
+    Return {"key", "client_key"} if the button press was in the last 30 seconds. Otherwise, return None.
+    """
     if ssl is None:
         raise HueError("This computer's Python cannot make secure connections, which a Hue bridge needs.")
-    # Go directly to HTTPS. Following a bridge's HTTP redirect can turn this POST into a GET.
+    # Send the request directly over HTTPS. An HTTP redirect can change the POST into a GET.
     ask = json.dumps({"devicetype": APP_NAME, "generateclientkey": True}).encode()
     req = urllib.request.Request("https://%s:%d/api" % (ip, HTTPS_PORT), data=ask, method="POST", headers={"Content-Type": "application/json"})
     try:
@@ -146,7 +145,7 @@ def pair(ip, timeout=6):
     raise HueError("The bridge said: %s" % str(first.get("error", {}).get("description", "no"))[:120])
 
 
-# ---------- a bridge this program has been let in to ----------
+# Bridge operations after pairing.
 
 class Bridge:
     def __init__(self, ip, key, client_key, timeout=8):
@@ -194,12 +193,13 @@ class Bridge:
         return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
 
     def get(self, kind):
-        """Everything of one kind on the bridge, such as "light" or "entertainment_configuration"."""
+        """Return all bridge resources of one type, such as "light" or "entertainment_configuration"."""
         return self._ask("GET", "/clip/v2/resource/" + kind)
 
     def areas(self):
-        """The entertainment areas, each with its channels in the bridge's order and the lights behind them:
-        [{id, name, active, channels: [{id, x, y, z, lights: [names]}]}]."""
+        """Return the entertainment areas and each area's channels in bridge order.
+        Each area has id, name, active, and channels. Each channel has id, x, y, z, and the light names.
+        """
         services = {e.get("id"): e for e in self.get("entertainment")}
         by_owner = {l.get("owner", {}).get("rid"): l for l in self.get("light")}
         found = []
@@ -221,7 +221,8 @@ class Bridge:
         return found
 
     def area_status(self, area_id):
-        """(True while something is streaming to this area, the application id of whatever is streaming or None)."""
+        """Return the streaming status and the application ID of the stream owner, or None for no owner.
+        """
         for a in self.get("entertainment_configuration"):
             if a.get("id") == area_id:
                 if a.get("status") not in ("active", "inactive"):
@@ -234,14 +235,15 @@ class Bridge:
         return self.area_status(area_id)[0]
 
     def application_id(self):
-        """The name this program goes by when it opens a stream."""
+        """Return the application ID that identifies this stream to the bridge."""
         name = self._ask("GET", "/auth/v1", headers=True).get("hue-application-id")
         if not name:
             raise HueError("The bridge did not say what it calls this program, so a stream cannot be opened.")
         return str(name)
 
     def light_states(self, area_id):
-        """How each light in an area is set right now, so that it can be put back: {light id: its settings}."""
+        """Read the settings of each light in the area for subsequent restoration. Use light IDs as keys.
+        """
         area = next((a for a in self.get("entertainment_configuration") if a.get("id") == area_id), None)
         if area is None:
             raise HueError("That entertainment area is not on the bridge any more.")
@@ -257,7 +259,8 @@ class Bridge:
         return states
 
     def put_back(self, states):
-        """Sets lights to the settings light_states() noted. Returns the lights that could not be set."""
+        """Restore the light_states() snapshot. Return the IDs of lights that the bridge could not restore.
+        """
         failed = []
         for light_id, state in states.items():
             try:
@@ -275,7 +278,9 @@ class Bridge:
 
 
 def _ownership(bridge, area_id, app_id):
-    """An unavailable bridge or a missing owner is not evidence that it is safe to stop a stream."""
+    """Confirm the stream owner before you stop the stream.
+    An unavailable bridge or missing owner does not give confirmation.
+    """
     for attempt in range(2):
         try:
             active, who = bridge.area_status(area_id)
@@ -293,9 +298,10 @@ def _ownership(bridge, area_id, app_id):
 
 
 def release(bridge, area_id, before, app_id=None):
-    """Ends whatever stream this program has to an area and puts its lights back as `before` has them. Returns
-    the lights that could not be put back. If another program is streaming to the area, neither its stream nor
-    the lights are touched: they are that program's now."""
+    """Stop the stream if it belongs to this application. Restore the settings from before.
+    If another application controls the area, keep its stream and light settings.
+    Return the lights whose settings could not be restored.
+    """
     owner = _ownership(bridge, area_id, app_id)
     if owner == "ours":
         try:
@@ -316,7 +322,7 @@ def release(bridge, area_id, before, app_id=None):
 
 
 def state_of(light):
-    """The part of a light's settings that streaming changes: on or off, brightness and color."""
+    """Read the settings that streaming changes: power, brightness, and color."""
     state = {"on": {"on": bool(light.get("on", {}).get("on"))}}
     if "dimming" in light:
         state["dimming"] = {"brightness": light["dimming"].get("brightness", 100)}
@@ -332,16 +338,18 @@ def state_of(light):
 
 
 def message(area_id, colors, sequence=0):
-    """One frame for an area: colors is [(channel id, red, green, blue)] with each color 0 to 255."""
+    """Build one frame from a list of (channel ID, red, green, blue) values. Each color ranges from 0 to 255.
+    """
     head = b"HueStream" + bytes([2, 0, sequence & 255, 0, 0, 0, 0]) + area_id.encode("ascii")
     return head + b"".join(struct.pack(">BHHH", ch, r * 257, g * 257, b * 257) for ch, r, g, b in colors)
 
 
 class Stream:
-    """A running stream to one area. Send a frame at least every few seconds, or the bridge ends it.
-
-    before: how the lights were set before an earlier stream that never got to put them back (kept by the
-    caller across a crash); without it, they are noted now."""
+    """Manage an active stream to one entertainment area.
+    Send a frame at least every few seconds. The bridge closes an inactive stream.
+    Use before to supply a settings snapshot from an interrupted stream.
+    If before is absent, read the current settings.
+    """
 
     def __init__(self, bridge, area_id, before=None):
         self.bridge, self.area_id, self.sequence, self.link = bridge, area_id, 0, None
@@ -358,7 +366,7 @@ class Stream:
         except HueAuthorizationError:
             raise
         except HueError as err:
-            # Another app can win between the ownership check and the start request.
+            # Another application can take control after the check and before the start request.
             try:
                 active, who = bridge.area_status(area_id)
             except HueError:
@@ -387,16 +395,17 @@ class Stream:
         self.sequence = (self.sequence + 1) & 255
 
     def ours(self):
-        """True while the area is being streamed to by this program (and not, say, by a TV sync app that took over)."""
+        """Return True if this application still controls the entertainment area."""
         active, who = self.bridge.area_status(self.area_id)
         if active and not who:
             raise HueError("The bridge did not report who is streaming to the area.")
         return active and who == self.app_id
 
     def close(self):
-        """Ends the stream and puts the lights back as they were. Returns the lights that could not be put back.
-        If another program has since started streaming to the area, it is left alone: the lights are that
-        program's now, and neither its stream nor the lights are touched."""
+        """End this application's stream and restore the earlier light settings.
+        Return the lights that the bridge could not restore.
+        If another application controls the area, keep its stream and light settings.
+        """
         if self.link is not None:
             try:
                 self.link.close()

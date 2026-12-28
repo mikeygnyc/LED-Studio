@@ -1,5 +1,5 @@
-// The worker measures angles on the layer's map. The grid must follow the same
-// lights through the scene's placement and the preview camera's projection.
+// The worker measures the layer angles on the map.
+// Apply the scene placement and camera projection to the same LED positions.
 export function planeTarget(layer, coords, room, selection, part, height, depth) {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   const points = [];
@@ -44,8 +44,8 @@ export function planeTarget(layer, coords, room, selection, part, height, depth)
   return { center, radius, vector, spans };
 }
 
-// Project through TreeViewer's current matrix, including its pan and zoom.
-// Only recompute when the camera, target, preview size or layer angle changes.
+// Use the TreeViewer matrix with its pan and zoom.
+// Calculate again only after a change to the camera, target, preview size, or layer angle.
 export function planeGrid(canvas, viewer) {
   const ctx = canvas.getContext('2d');
   let last, previousTarget, previousPlane;

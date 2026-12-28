@@ -81,7 +81,7 @@ const phone = {
     return reply({ ok: fail !== 'busy' });
   }
 };
-const source = section(mobile, 'async function redrawOld()', '// (a map kept on this phone')
+const source = section(mobile, 'async function redrawOld()', "window.addEventListener('led-map-kept'")
   .replace("const { publishDesign } = await import('./publish.js');", '');
 const redraw = runInNewContext(source + 'redrawOld', phone);
 for (fail of ['network', 'busy', 'upload', 'success']) {

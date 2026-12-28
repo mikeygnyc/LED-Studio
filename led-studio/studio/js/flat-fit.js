@@ -1,5 +1,5 @@
-// Fit a single flat layer face-on. Use the same normalised grid and the same
-// effect as the worker, so other objects and layers never obscure the handles.
+// Fit one flat layer in a front view. Use the normalized grid and effect from the worker.
+// Keep the fit handles visible without other objects or layers.
 import { pathEditor } from './path-editor.js';
 const { Compose, FlatFit, Projection } = window;
 

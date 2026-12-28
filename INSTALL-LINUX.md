@@ -1,12 +1,12 @@
-> **LED Studio v1.392 BETA8** uses your existing installation. Back up your setup first. To try it separately, [run from source](README.md#run-from-source).
+> Make a backup of your LED Studio installation before you update to **v1.392 BETA8**. For a separate installation, [run from source](README.md#run-from-source).
 
 # Install on Linux (Ubuntu, Debian, Raspberry Pi)
 
-For a computer that is **on the same network as your lights** and stays switched on: a small PC, a home server or a Raspberry Pi. It needs Python 3, which Ubuntu (20.04 or newer), Debian and Raspberry Pi OS already have. Nothing else is needed.
+Install LED Studio on a PC, a home server, or a Raspberry Pi. Connect the computer to the same network as the lights. Keep the computer on during light playback. Python 3 is necessary for LED Studio. Ubuntu 20.04 or later, Debian, and Raspberry Pi OS include Python 3.
 
 ## Install
 
-Run these on that computer, in a terminal:
+Run these commands in a terminal on the computer.
 
 ```bash
 cd ~
@@ -16,51 +16,51 @@ cd led-studio
 bash install.sh
 ```
 
-The installer asks for your password once, sets the server to start by itself, and prints two addresses.
+The installer asks for your password one time. It configures the server to start automatically. It shows two addresses.
 
-Then, on another computer on your network, open the LED Studio address it printed (`http://<address>:8080/studio/`). Its Setup Wizard tells you what to do in your lights' own app, then finds them.
+Open the Studio address on a computer on the same network. Use `http://<address>:8080/studio/`. Follow the instructions in the Setup Wizard. The wizard shows the steps for the manufacturer app before it starts the device search.
 
-Phones use the other address (`http://<address>:8080/`). Add it to the home screen.
+On a phone, open `http://<address>:8080/` to use the Remote. Add this address to the home screen.
 
-If the computer has a firewall switched on, let the port through:
+If the firewall is on, allow TCP connections to ports 8080 and 8443.
 
 ```bash
 sudo ufw allow 8080/tcp
 sudo ufw allow 8443/tcp
 ```
 
-(8443 is the mobile view's secure address, which a phone's camera needs for mapping the lights.)
+The secure Remote uses port 8443. Use the secure Remote for camera mapping.
 
-You can also get `LED-Studio-v1.392-BETA8-Linux.tar.gz` from the [downloads page](https://github.com/Kloozek09/LED-Studio/releases/tag/v1.392-BETA8) in a browser and copy it into your home folder, instead of the `wget` line.
+You can also use a browser for the download. Get `LED-Studio-v1.392-BETA8-Linux.tar.gz` from the [downloads page](https://github.com/Kloozek09/LED-Studio/releases/tag/v1.392-BETA8). Save the file in your home folder. Omit the `wget` command.
 
 ## On a Raspberry Pi
 
-The steps are the same as above. What to use:
+Use the Linux installation procedure.
 
-- **A Raspberry Pi 3 or newer** is recommended. A Pi Zero 2 W should also manage; the first Pi Zero and Pi 1 are too slow for a large set of lights.
-- **Raspberry Pi OS** (the Lite version is enough) or Ubuntu.
-- **A network cable** if the Pi has a socket for one. WiFi works, but a cable is steadier.
-- **The official power supply**, or one as strong. A Pi that is short of power misbehaves in ways that look like faults in the program.
+- **A Raspberry Pi 3 or later.** A Pi Zero 2 W can also operate the server. The first Pi Zero and the Pi 1 are too slow for a large light installation.
+- **Raspberry Pi OS**, Raspberry Pi OS Lite, or Ubuntu.
+- **A network cable**, if the Pi has an Ethernet port. Wi-Fi also works. A cable gives a more stable connection.
+- **The official power supply**, or a power supply with the same rating. An insufficient power supply can cause faults that look like software faults.
 
-The Pi needs no screen or keyboard once it is installed: everything is done from the two pages. To run the commands without a screen, switch on SSH when you write the SD card (Raspberry Pi Imager offers it) and connect from another computer with `ssh <user>@<address>`.
+After installation, use Studio and the Remote to operate the Pi without a screen or keyboard. To install without a screen, enable SSH in Raspberry Pi Imager before you write the SD card. Connect from another computer with `ssh <user>@<address>`.
 
-LED Studio was built and tested on Windows and Ubuntu. On a Raspberry Pi it should behave the same, but that has not yet been confirmed on a real one, so if something goes wrong please send a problem report (see below).
+The project tests LED Studio on Windows and Ubuntu. The project has yet to verify operation on Raspberry Pi hardware. If a fault occurs, send a report. See [Troubleshooting](#troubleshooting).
 
-## Day to day
+## Operation
 
-| To do this | Run this |
+| Task | Command |
 |---|---|
-| Restart it | `sudo systemctl restart led-studio` |
-| Stop it | `sudo systemctl stop led-studio` |
-| See what it is saying | `journalctl -u led-studio -n 50`, or the files in `led-studio/logs` |
-| Forgot a PIN | `python3 server.py --clear-pin` (in the `led-studio` folder) |
-| Cannot reach it after changing a port | `python3 server.py --reset-ports`, then restart it |
+| Restart LED Studio | `sudo systemctl restart led-studio` |
+| Stop LED Studio | `sudo systemctl stop led-studio` |
+| Read the server log | `journalctl -u led-studio -n 50`, or the files in `led-studio/logs` |
+| Clear the PIN | `python3 server.py --clear-pin` (in the `led-studio` folder) |
+| Reset the ports | `python3 server.py --reset-ports`. Restart LED Studio. |
 
-## If something does not work
+## Troubleshooting
 
-In LED Studio, open **Advanced** and press **Download report**, and send that file when asking for help. It says what the server has been doing, errors included, and holds no PINs or passwords.
+Open **Advanced** in LED Studio. Select **Download report**. Include the report when you ask for help. The report contains server activity and errors. It omits PINs and passwords.
 
-If LED Studio will not open at all, send the files in the `logs` folder inside `led-studio`, and what this prints:
+If LED Studio does not open, send the files in `led-studio/logs`. Include the output of this command.
 
 ```bash
 journalctl -u led-studio -n 100 --no-pager
@@ -76,7 +76,7 @@ tar -xzf LED-Studio-v1.392-BETA8-Linux.tar.gz --skip-old-files
 sudo systemctl restart led-studio
 ```
 
-This assumes `led-studio` is in your home folder; if it is somewhere else, run it from the folder that holds it. The first `tar` line brings the program up to date. The second adds any new effects without touching the ones you already have (one you deleted in LED Studio is taken away again when the server starts). Your lights' setup, effects, scenes and settings are kept.
+If you installed `led-studio` outside your home folder, change the first command to open its parent folder. The first `tar` command updates the program. The second adds new effects and keeps existing effect files. At startup, the server removes effects that you deleted in LED Studio. The update keeps your device configuration, effects, scenes, and settings.
 
 ## Remove
 
@@ -85,4 +85,4 @@ sudo systemctl disable --now led-studio
 sudo rm /etc/systemd/system/led-studio.service
 ```
 
-Then delete the folder.
+Delete the `led-studio` folder.

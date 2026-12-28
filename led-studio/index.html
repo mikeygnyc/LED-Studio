@@ -6,10 +6,9 @@
 <meta name="theme-color" content="#f5f7fc">
 <title>Remote</title>
 <script>
-  // Tells the server when this page runs into an error, or shows someone a message that something went wrong, so
-  // that it is in the log if they ask for help. Sent with it: the error's own words and where in the page it
-  // happened, which page was open, and the last things pressed and asked of the server (a button's label, a
-  // request's address and answer; never anything typed, and never what a request carried). At most 20 a visit.
+  // Report browser errors and displayed errors to the server log.
+  // Include the error, source location, current page, and recent control labels, request URLs, and responses.
+  // Omit user input and request bodies. Limit reports to 20 per visit.
   (function () {
     var sent = 0, trail = [], last = '', plain = window.fetch ? window.fetch.bind(window) : null;
     function mark(text) { trail.push(text); if (trail.length > 30) { trail.shift(); } }
@@ -22,7 +21,7 @@
         plain('api/clientlog', { method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
           body: JSON.stringify({ kind: String(kind), message: String(message).slice(0, 600), where: String(where || '').slice(0, 400), page: open(),
             stack: String(stack || '').slice(0, 1500), trail: trail.join(' > ').slice(-1500) }) }).catch(function () {});
-      } catch (e) { /* nothing more can be done about it here */ }
+      } catch (e) { /* Ignore a failed error report. */ }
     }
     window.addEventListener('error', function (e) {
       tell('error', e.message || 'a file did not load', (String(e.filename || (e.target && (e.target.src || e.target.href)) || '').split('/').pop() || '') + (e.lineno ? ':' + e.lineno + ':' + e.colno : ''),
@@ -32,14 +31,14 @@
       var r = e.reason;
       tell('unfinished job', r && r.message ? r.message : r, r && r.stack ? String(r.stack).split('\n').slice(1, 3).join(' ').replace(/^\s*at\s+/, '').trim() : '', r && r.stack);
     });
-    // What was pressed: the control's own label.
+    // Record the control label.
     document.addEventListener('click', function (e) {
       var t = e.target && e.target.closest ? e.target.closest('button, a, summary, label, select, [role=tab], input[type=checkbox], input[type=range]') : null;
       if (!t) { return; }
       var name = t.id ? '#' + t.id : String(t.getAttribute('aria-label') || t.textContent || t.tagName).replace(/\s+/g, ' ').trim().slice(0, 30);
       mark('pressed ' + name);
     }, true);
-    // What was asked of the server: every change, and anything that was refused or never arrived.
+    // Record server changes and failed or unanswered requests.
     if (plain) {
       window.fetch = function (input, init) {
         var url = String(input && input.url ? input.url : input), method = (init && init.method) || 'GET', began = Date.now();
@@ -53,7 +52,7 @@
         });
       };
     }
-    // A message that something went wrong, as the page shows it to the person using it.
+    // Record the error message that the page shows.
     function shown(node) {
       var at = node && node.nodeType === 1 ? node : node && node.parentElement;
       if (!at || !at.classList || !(at.classList.contains('error') || at.classList.contains('bad'))) { return; }
@@ -67,13 +66,13 @@
       try {
         new MutationObserver(function (list) { for (var i = 0; i < list.length; i++) { shown(list[i].target); } })
           .observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
-      } catch (e) { /* an old browser: errors are still reported */ }
+      } catch (e) { /* Keep error reporting active in earlier browsers. */ }
     });
     window.reportProblem = tell;
   })();
 </script>
 <script>
-  // Light or dark, as chosen on this device (the same choice LED Studio uses), applied before anything is drawn.
+  // Apply the saved theme before the page renders. Studio uses the same theme setting.
   try { document.documentElement.dataset.theme = (localStorage.getItem('led-theme-remote') || localStorage.getItem('led-theme')) === 'dark' ? 'dark' : 'light'; } catch (e) { document.documentElement.dataset.theme = 'dark'; }
 </script>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -603,15 +602,15 @@
   const TUNE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path d="M5 7h7M16 7h3M5 12h3M12 12h7M5 17h9M18 17h1"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="16" cy="17" r="2"/></svg>';
   const PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg>';
   let state = null, busy = false, listKey = '', listStructure = '', tab = 'all', everyHeld = 0, cat = '', catKey = '';
-  const cards = new Map();      // design id -> { card, fav }
-  const players = new Set();    // previews currently on screen
+  const cards = new Map();      // Map from design ID to card and favorite control.
+  const players = new Set();    // Visible previews.
 
-  // ---- animated preview: the tree's LEDs as glowing dots ----
-  // One observer for the whole page, held here for as long as the page lives: a browser may throw away one that
-  // nothing refers to, and its picture would then stay blank.
-  const onSight = new WeakMap();      // element -> what to do when it comes into view (true) or leaves it (false)
+  // Animated previews
+  // Keep one observer for the life of the page.
+  // A browser can release an observer without references and leave its preview blank.
+  const onSight = new WeakMap();      // Per-element callbacks for entry (true) and exit (false).
   const sight = new IntersectionObserver((entries) => {
-    for (const e of entries) {        // oldest first, so the last word on each element is the current one
+    for (const e of entries) {        // Process old events first so each element keeps its latest state.
       const tell = onSight.get(e.target);
       if (tell) { tell(e.isIntersecting); }
       if (!e.target.isConnected) { sight.unobserve(e.target); }
@@ -619,7 +618,7 @@
   }, { rootMargin: '250px 0px' });
   function watch(el, tell) { onSight.set(el, tell); sight.observe(el); }
 
-  // The colors a design is made of, most used first, each at full brightness: its card shows them as a thin strip.
+  // Show design colors in frequency order at full brightness on each card.
   function paletteOf(bytes, count, frames) {
     const bins = new Map(), stepF = Math.max(1, Math.floor(frames / 24)), stepL = Math.max(1, Math.floor(count / 300));
     for (let f = 0; f < frames; f += stepF) {
@@ -635,7 +634,7 @@
     return [...bins.values()].sort((a, b) => b[3] - a[3]).slice(0, 5).map((e) => 'rgb(' + Math.round(e[0] / e[3]) + ',' + Math.round(e[1] / e[3]) + ',' + Math.round(e[2] / e[3]) + ')');
   }
 
-  // How a scene's lights are placed in a small picture: LED Studio's own rule, so both draw them the same.
+  // Use the same LED positions as Studio for small previews.
   let shapeLib = null;
   import('./shape.js').then((m) => { shapeLib = m; }).catch(() => { setTimeout(() => import('./shape.js?again=' + Date.now()).then((m) => { shapeLib = m; }).catch(() => {}), 3000); });
 
@@ -646,7 +645,7 @@
     watch(canvas, (seen) => {
       if (seen) { players.add(player); return; }
       players.delete(player);
-      canvas.width = canvas.height = 0;            // phones have little memory for canvases; draw() sizes it again
+      canvas.width = canvas.height = 0;            // Release canvas memory. draw() sets its size again on use.
       player.shown = -1;
     });
   }
@@ -657,17 +656,16 @@
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
     if (!w || !h || (frame === player.shown && canvas.width === w)) { return; }
-    if (p.v === 2 && !shapeLib) { return; }       // the shape rule is still on its way: drawn the moment it is here
+    if (p.v === 2 && !shapeLib) { return; }       // Wait for shared shape data before rendering.
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     player.shown = frame;
     const ctx = canvas.getContext('2d');
     ctx.globalCompositeOperation = 'source-over';
     ctx.clearRect(0, 0, w, h);
     ctx.globalCompositeOperation = 'lighter';
-    const r = Math.max(0.75, w / 152), base = frame * p.count * 3, xy = p.xy;      // small dots, as in LED Studio (a quarter larger than they first were)
-    // Where the lights go: as LED Studio places them (shape.js), a unit across worth a unit up, fitted to this
-    // picture whatever its shape. (A picture stored before that keeps the places it was made with until LED
-    // Studio moves it, which it does by itself the next time it is opened.)
+    const r = Math.max(0.75, w / 152), base = frame * p.count * 3, xy = p.xy;      // Use the same LED point size as Studio.
+    // Use the positions and aspect ratio from shape.js. Fit the result to the preview.
+    // Earlier previews keep the saved positions until Studio updates them at startup.
     const fit = p.v === 2 ? shapeLib.thumbFit(xy, w, h) : null;
     for (let i = 0; i < p.count; i++) {
       const o = base + i * 3, red = bytes[o], green = bytes[o + 1], blue = bytes[o + 2];
@@ -686,7 +684,7 @@
   }
   requestAnimationFrame(tick);
 
-  // A few at a time, and tried again when the WiFi drops one.
+  // Fetch previews in small groups. Retry after a connection failure.
   const waiting = [], TRIES = 5;
   let loading = 0;
   function nextPreview() {
@@ -706,17 +704,17 @@
     } finally { clearTimeout(timer); }
   }
 
-  // still() says whether the picture is wanted any more. Resolves to true once it is in place.
+  // still() checks whether the preview is still necessary. Return true when the preview is ready.
   function loadPreview(effect, pic, still) {
     const scene = state.scene;
-    const url = 'api/preview/' + encodeURIComponent(effect.id) + '?v=' + effect.preview + '&s=' + (state && state.scene || '');   // a design looks different on each scene's lights
+    const url = 'api/preview/' + encodeURIComponent(effect.id) + '?v=' + effect.preview + '&s=' + (state && state.scene || '');   // Each scene's preview uses its own lights.
     return new Promise((done) => {
       const attempt = (n) => {
         waiting.push(async () => {
           if (!still()) { done(false); return; }
           try {
             const p = await fetchPreview(url, n > 1, scene);
-            if (!still()) { done(false); return; }         // something else is playing by now
+            if (!still()) { done(false); return; }         // The user started a different design.
             const canvas = document.createElement('canvas');
             canvas.setAttribute('aria-hidden', 'true');
             makePlayer(canvas, p);
@@ -739,7 +737,7 @@
     });
   }
 
-  // A card's picture is fetched when the card comes near the screen, and again next time if that did not work.
+  // Fetch a preview when its card approaches the viewport. Retry on a later view if the request fails.
   function previewWhenSeen(effect, pic, none) {
     let near = false, busy = false, have = false;
     watch(pic, async (seen) => {
@@ -758,7 +756,7 @@
     });
   }
 
-  // ---- sliders ----
+  // Brightness and speed sliders
   const sliders = {
     bright: { input: $('bright'), out: $('bright-out'), path: 'brightness', text: (v) => v + '%', held: 0, timer: 0 },
     speed: { input: $('speed'), out: $('speed-out'), path: 'speed', text: (v) => (v / 100).toFixed(2).replace(/\.?0+$/, '') + '×', held: 0, timer: 0 }
@@ -808,7 +806,7 @@
     };
     const changed = () => {
       s.scene = state?.scene;
-      s.held = Date.now();                       // while a finger is on it, the page's refresh leaves it alone
+      s.held = Date.now();                       // Keep the slider value during a touch gesture.
       paint(s);
       if (!s.timer) { s.timer = setTimeout(send, 220); }
     };
@@ -818,7 +816,7 @@
     paint(s);
   }
 
-  // ---- the list ----
+  // Preset list
   const search = $('preset-search'), searchToggle = $('search-toggle');
   function toggleSearch() {
     const opening = search.hidden;
@@ -841,13 +839,13 @@
     const query = search.hidden ? '' : search.value.trim().toLowerCase();
     return s.effects.filter((e) => {
       if (tab === 'fav' && !s.favorites.includes(e.id)) { return false; }
-      if (tab === 'list' && !e.library) { return false; }     // only designs the remote streams can cross-fade
+      if (tab === 'list' && !e.library) { return false; }     // Cross-fades apply to streamed designs only.
       if (cat && !(e.cats || []).includes(cat)) { return false; }
       return !query || String(e.name || '').toLowerCase().includes(query);
     });
   }
 
-  // The row of categories. Tapping one shows only its designs; tapping it again, or "All", shows everything.
+  // Select a category to filter designs. Select it again or select All to clear the filter.
   function drawCats(s) {
     const names = s.categories || [];
     if (!names.includes(cat)) { cat = ''; }
@@ -866,8 +864,8 @@
     }
   }
 
-  // ---- playlists: named lists, the same ones on every scene and in LED Studio ----
-  let plPicked = null, plForm = '', plKey = '';     // the playlist in hand; 'new' or 'rename' while a name is typed
+  // Named playlists shared by Studio and all Remote scenes.
+  let plPicked = null, plForm = '', plKey = '';     // Current playlist and name edit mode.
   let plQueue, plPending = 0, plEpoch = 0, plError = '';
   const plAll = (s) => s.playlists || [];
   function plHand(s) {
@@ -912,12 +910,11 @@
     if (hand.category) { note.className = ''; note.textContent = 'This playlist plays everything in ' + hand.category + '. What is in a category is set in LED Studio.'; return; }
     const at = hand.ids.indexOf(e.id);
     if (at >= 0) { hand.effects.splice(at, 1); hand.ids.splice(at, 1); } else { hand.effects.push(e.name); hand.ids.push(e.id); }
-    show(state);                                   // answer the tap straight away
+    show(state);                                   // Show the change immediately.
     plSave(hand, { effects: hand.effects });
   }
-  // What a new playlist is to hold when it is to start as the favorites: a mark no category can be called (a
-  // category's name has no line break in it), and the favorites' names: those that are on these lights and that a
-  // playlist can play (an effect stored on the lights themselves cannot be part of one).
+  // Use a marker with a line break to distinguish Favorites from category names.
+  // Include favorite streamed designs for these lights. Omit effects stored on controllers.
   const FROM_FAVORITES = String.fromCharCode(10) + 'favorites';
   const favoriteDesigns = (s) => (s.favorites || []).map((id) => s.effects.find((e) => e.id === id)).filter((e) => e && e.library);
   function drawPlaylistForm(s) {
@@ -937,8 +934,8 @@
     const from = $('pl-from');
     from.textContent = '';
     from.add(new Option('I will pick the designs', ''));
-    // (a new playlist can start as the favorites: it takes them as they are now, in their order, and is then a
-    // playlist like any other, to add to and take from)
+    // Copy favorites in their current order when a playlist uses Favorites as its starting point.
+    // The user can then edit the playlist.
     const favs = favoriteDesigns(state), asFavs = new Option('Favorites', FROM_FAVORITES);
     asFavs.disabled = !favs.length;
     from.add(asFavs);
@@ -951,7 +948,7 @@
     for (const el of list.querySelectorAll('.pic, .pic canvas')) { sight.unobserve(el); }
     list.textContent = '';
     cards.clear();
-    for (const p of players) { if (!p.canvas.isConnected) { players.delete(p); } }   // the big preview up top keeps playing
+    for (const p of players) { if (!p.canvas.isConnected) { players.delete(p); } }   // Keep the main preview active.
     for (const e of shown) {
       const card = document.createElement('article');
       card.className = 'card';
@@ -987,7 +984,7 @@
         fav.innerHTML = STAR;
         fav.addEventListener('click', () => {
           const on = fav.getAttribute('aria-pressed') !== 'true';
-          fav.setAttribute('aria-pressed', String(on));        // answer the tap straight away
+          fav.setAttribute('aria-pressed', String(on));        // Show the change immediately.
           post('favorite', { id: e.id, on });
         });
       }
@@ -1007,7 +1004,7 @@
     }
   }
 
-  // ---- the card up top: what is on the tree right now ----
+  // Current playback card
   let heroKey = null;
   function drawHero(s, playing) {
     const showing = s.on && !!playing;
@@ -1034,11 +1031,11 @@
   $('hero-fav').addEventListener('click', () => {
     if (!state || !state.current) { return; }
     const on = $('hero-fav').getAttribute('aria-pressed') !== 'true';
-    $('hero-fav').setAttribute('aria-pressed', String(on));        // answer the tap straight away
+    $('hero-fav').setAttribute('aria-pressed', String(on));        // Show the change immediately.
     post('favorite', { id: state.current, on });
   });
 
-  // The name at the top is chosen in LED Studio ("Mobile view").
+  // The Mobile view settings in Studio supply the header name.
   function showTitle(s) {
     const title = s.title || 'Lights';
     if ($('title-text').textContent !== title) { $('title-text').textContent = title; document.title = title; }
@@ -1047,7 +1044,7 @@
   }
 
   function show(s, playlistEpoch = plEpoch) {
-    // A change to a playlist made here a moment ago is not undone by an answer that was already on its way.
+    // Keep a recent playlist edit if an earlier request returns after the edit.
     if (state && s !== state && state.playlists && (plPending || playlistEpoch !== plEpoch)) { s.playlists = state.playlists; }
     showTitle(s);
     drawCats(s);
@@ -1058,7 +1055,7 @@
     const playing = s.effects.find((e) => e.id === s.current);
     const now = $('now');
     now.textContent = '';
-    // none of this scene's devices is answering: say so, instead of "Off" as if it could be switched on
+    // Show a connection fault if all devices in the scene are offline.
     const away = (s.devices || []).length > 0 && s.devices.every((d) => !d.online);
     now.textContent = away ? 'Not connected' : s.finding ? 'Showing the string ends' : s.previewing ? 'LED Studio is trying out a design' : (s.on ? 'On' : 'Off') + (s.leds ? ' · ' + s.leds.toLocaleString('en-US') + ' lights' : '') + (s.synced ? ' · in sync' : '');
     now.classList.toggle('on', s.on);
@@ -1078,7 +1075,7 @@
     $('speed-hint').hidden = !(speedOff && s.on && playing);
 
     $('fav-count').textContent = s.favorites.length ? s.favorites.filter((f) => s.effects.some((e) => e.id === f)).length : '';
-    // The Playlist tab shows one playlist, the one in hand: its designs are numbered in the list below.
+    // Show the current playlist in the Playlist tab. Number its entries in order.
     const hand = plHand(s), there = new Set(s.effects.map((e) => e.id));
     const picks = hand ? hand.ids.filter((id) => there.has(id)) : [];       // those that are on these lights
     const playingIt = !!hand && s.playlist.on && s.playlist.list === hand.id;
@@ -1108,7 +1105,7 @@
       : !picks.length ? 'Tap the designs below to add them, in the order you want them to play.'
       : playingIt ? 'Playing ' + count + ' in turn, fading from one to the next.'
       : count + ' chosen. The numbers show the order.' + (other ? ' ' + other.name + ' is playing now.' : '');
-    // Only rebuild the cards when the list itself changed, so previews keep playing between refreshes.
+    // Rebuild cards only if their structure or necessary preview versions change. Keep other previews active.
     const shown = visible(s);
     // Switching tabs changes what a tap does. Only thumbnail refreshes may wait during a redraw.
     const structure = JSON.stringify([tab, cat, shown.map(e => [e.id, e.name, e.editable, e.library])]);
@@ -1145,7 +1142,7 @@
     else if (!shown.length) { note.className = ''; note.textContent = 'No favorites yet. Tap the star on a design to keep it here.'; }
     else if (tab === 'list' && s.effects.some((e) => !e.library)) { note.className = ''; note.textContent = 'Effects stored on the lights cannot be part of a playlist.'; }
     else { note.className = ''; note.textContent = ''; }
-    // Designs made for an older map are drawn again without being asked (redrawOld).
+    // Render outdated designs again automatically with redrawOld.
     if (!redo.busy && Date.now() >= redo.restUntil && !mapping() && (redo.pending.size || (s.setup !== false && toRedo(s).length))) { setTimeout(redrawOld, 0); }
   }
 
@@ -1171,7 +1168,7 @@
     }
   }
 
-  // Small changes (sliders, favorites): send, and take the newest answer.
+  // For slider and favorite changes, send the request and apply the latest reply.
   async function post(what, body, scene = state?.scene) {
     if (!scene || scene !== state?.scene) { return; }
     const mine = ++latest, epoch = plEpoch;
@@ -1186,7 +1183,7 @@
     finally { clearTimeout(timer); }
   }
 
-  // Playing a design or switching the lights: one at a time.
+  // Send one playback or power command at a time.
   async function act(what, body, element) {
     if (busy) { return; }
     busy = true;
@@ -1196,7 +1193,7 @@
     busy = false;
   }
 
-  // ---- editing a design: its sliders and colors, with the phone itself redrawing the design ----
+  // Remote effect editor and local render
   const ed = { design: null, layout: null, settings: null, sig: '', anim: null, worker: null, run: 0, player: null, timer: 0, saving: false };
   const edStatus = (text, bad) => { $('ed-status').textContent = text; $('ed-status').className = bad ? 'bad' : ''; };
 
@@ -1259,7 +1256,7 @@
       if (mine !== ed.run) { return; }
       if (/^var composition = \{.*"room":true/m.test(design.script || '')) {
         ed.design = null;                                     // nothing here can draw it again: Reset and Save stay out of it
-        // Made for several sets of lights at once: drawn again here, for this set alone, it would no longer fit the others.
+        // A full-scene effect needs all scene positions. A render for only this set would change its geometry.
         edStatus('This effect covers your whole scene, so it is changed in LED Studio (Effect Wizard), not here.');
         return;
       }
@@ -1280,7 +1277,7 @@
     document.body.style.overflow = '';
   }
 
-  // Runs the design's script with the chosen settings and shows the result in the sheet.
+  // Run the design script with the selected settings and show its preview in the editor.
   function generate(overrides) {
     clearTimeout(ed.timer);
     // Migrated recordings can be shorter than the original script. Keep that
@@ -1302,8 +1299,8 @@
       if (m.type === 'error') { edStatus('This design hit a problem: ' + m.message, true); window.reportProblem('design', m.message, 'adjusting a design'); return; }
       ed.anim = { fps: m.fps, frames: m.frameCount, count: m.ledCount, data: new Uint8Array(m.data) };
       if (ed.timing === null) { ed.timing = timing(m.settings); }
-      // Keep the settings the controls on screen are wired to; swapping in the copy that came back left the
-      // sliders changing an old copy, so only the first change ever took effect.
+      // Keep the settings object that the visible controls use.
+      // A replacement object makes subsequent slider changes affect the old object.
       if (!ed.settings || edSig(m.settings) !== ed.sig) { ed.settings = m.settings; }
       drawControls();
       const p = buildPreview(ed.anim);
@@ -1402,9 +1399,9 @@
     });
   }
 
-  // A small moving picture of the design: a few hundred LEDs seen from the front, far side dimmed as branches would.
+  // Create a front-view animation with a small sample of LEDs. Shade LEDs at greater depth.
   function buildPreview(a, layout = ed.layout) {
-    // The same lights in the same places as LED Studio's picture of the scene (shape.js).
+    // Use the same light positions as Studio. See shape.js.
     const c = layout.coords, n = a.count;
     const { leds, xy, seen } = shapeLib.thumbDots(c, n, shapeLib.sceneShape(c, layout.strings, layout.tall));
     const stepFrame = Math.max(1, Math.ceil(a.frames / 120)), frames = Math.ceil(a.frames / stepFrame);
@@ -1419,7 +1416,7 @@
     return { v: 2, fps: +(a.fps / stepFrame).toFixed(3), frames, count: leds.length, xy, bytes };
   }
 
-  // The kind of lights a scene has, for the effects drawn for it: with a white LED of their own (RGBW) if any device has one.
+  // Use RGBW for the scene render if any device has a white LED.
   const profileFor = (layout) => (layout && (layout.devices || []).some((d) => d.profile === 'RGBW') ? 'rgbw' : 'rgb');
   function newId() {
     const b = new Uint8Array(16);
@@ -1428,7 +1425,7 @@
     return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
   }
 
-  // asNew: keep the original as it is and store this version as a separate design under another name.
+  // With asNew, save the version under a new name. Keep the original design.
   function savingDesign(saving) {
     ed.saving = saving;
     $('ed-controls').inert = saving;
@@ -1519,16 +1516,13 @@
     refresh();
   }
 
-  // ---- designs made for an older map or frame rate, drawn again here ----
-  // A design is colors for every light, worked out from where each light is: after the lights have been mapped
-  // again it still plays, but not as it was meant to look. Whenever this page finds such designs it draws them
-  // again by itself, one at a time, in the background: each design's script is run for the new map with the
-  // settings it was last saved with, as the editor above does. Nobody has to ask, and it does not matter which
-  // device made the map. A page that is closed or loaded again part way simply carries on where the work stands
-  // when it is next open: what has been drawn is drawn. With several pages open, each says to the server which
-  // design it is taking (api/redraw), so none is drawn twice. LED Studio does the same whenever it is opened.
-  // (An effect made for the whole scene is left to LED Studio: drawn here for this set of lights alone it would no
-  // longer fit the others. So is a design this page cannot draw: the server is told, and it is not tried again.)
+  // Render updates after map or frame-rate changes
+  // A map change can make a design show colors at incorrect positions.
+  // Render outdated designs in the background, one at a time, with their last saved settings.
+  // On reopening the page, continue with the remaining designs.
+  // Use api/redraw to claim each design so pages do not render the same design concurrently.
+  // Studio also checks for outdated designs at startup. Studio renders effects for the full scene.
+  // Report a script failure to the server so the Remote does not repeat the failed render.
   const redo = { busy: false, scene: null, pending: new Set(), left: 0, restUntil: 0, built: 0, by: '' };
   try { redo.by = sessionStorage.getItem('led-redo') || ''; if (!redo.by) { redo.by = Math.random().toString(36).slice(2, 12); sessionStorage.setItem('led-redo', redo.by); } } catch (err) { redo.by = Math.random().toString(36).slice(2, 12); }
   const toRedo = (s) => s.effects.concat(s.redraw || []).filter((e) => e.old && e.editable && !e.skip && !e.room);
@@ -1578,8 +1572,8 @@
       };
       const say = (body) => send('api/redraw', JSON.stringify({ by: redo.by, ...body }), 'application/json').then((r) => r.json());
       for (const e of todo) {
-        // (the lights are being mapped again, or have been since this began: what is drawn from here on would be
-        // for a map that is gone. It is taken up afresh, for the new map, the next time round.)
+        // A mapping change can replace these coordinates during rendering.
+        // Stop the current pass and use the new map on the next pass.
         if (changed()) { break; }
         redo.left = Math.max(1, todo.length - todo.indexOf(e));
         let mine = false;
@@ -1620,7 +1614,7 @@
       refresh();
     }
   }
-  // (a map kept on this phone a moment ago, mapview.js says: seen to at once)
+  // Update immediately after the phone saves a map.
   window.addEventListener('led-map-kept', (ev) => {
     if (ev.detail && ev.detail.scene) { redo.pending.add(ev.detail.scene); }
     redo.restUntil = 0;
@@ -1639,9 +1633,9 @@
   $('editor').addEventListener('click', (ev) => { if (ev.target === $('editor')) { closeEditor(); } });
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !$('editor').hidden) { closeEditor(); } });
 
-  // ---- settings: transition, schedule and sleep timer, mapping ----
+  // Transition, timer, schedule, and mapping settings
   const TRANSITION_NAMES = { fade: 'Fade', rise: 'Rise from the bottom', fall: 'Fall from the top', spin: 'Sweep round', spiral: 'Spiral', sparkle: 'Sparkle', random: 'Random' };
-  // (Random first in the lists: it is the one most people want)
+  // Show Random first in the transition list.
   const transitionsInOrder = (list) => [...list].sort((a, b) => (b === 'random') - (a === 'random'));
   const X_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
   let moreHeld = 0, schedKey = null, storedKey = null;
@@ -1663,7 +1657,7 @@
   }
   async function sendSchedule() {
     if (schedSaving || !schedRevision || schedScene !== state?.scene) { return; }
-    // The times are kept in the order they come round in a day.
+    // Keep the times in daily order.
     const box = $('sched-list'), rows = [...box.querySelectorAll('.sched')];
     rows.sort((a, b) => a.querySelector('input[type="time"]').value.localeCompare(b.querySelector('input[type="time"]').value)).forEach((r) => box.append(r));
     const entries = schedRead();
@@ -1762,7 +1756,7 @@
       for (const e of s.schedule) { addSchedRow(s, e); }
       drawSchedEmpty();
     }
-    // effects the Twinkly app stored on the lights: each can be hidden from this remote, or shown again
+    // Show or hide effects that the Twinkly app stored on the controllers.
     const stored = s.stored || [], storedSig = JSON.stringify(stored);
     $('stored-block').hidden = !stored.length;
     if (storedSig !== storedKey) {
@@ -1789,7 +1783,7 @@
   }
   function closeMore() { $('more-sheet').hidden = true; document.body.style.overflow = ''; }
 
-  // Light or dark: this page's own choice, kept on this device (LED Studio keeps its own).
+  // Save the Remote theme on the device, independently of the Studio theme.
   function showTheme() {
     const light = document.documentElement.dataset.theme === 'light';
     document.querySelector('meta[name="theme-color"]').content = light ? '#f5f7fc' : '#0f1526';
@@ -1810,9 +1804,9 @@
   $('pl-transition').addEventListener('change', () => { moreHeld = Date.now(); post('transition', { type: $('pl-transition').value }); });
   $('sched-add').addEventListener('click', () => { if (state) { addSchedRow(state, { time: '17:00', action: 'on', what: '' }); drawSchedEmpty(); sendSchedule(); } });
   async function openMap(resume) {
-    // the mapping screen is a file of its own, fetched only when it is asked for
+    // Load the camera mapping module on request.
     try {
-      // (afresh each time: this page stays open for days, and the mapper must not be the one it happened to load then)
+      // Load a fresh copy each time so a long-lived Remote page uses the current mapper.
       const mapper = await import('./mapview.js?fresh=' + Date.now());
       closeMore();
       await mapper.openMapper(resume);
@@ -1828,8 +1822,7 @@
     setTimeout(() => openMap(resume), 400);
   }
 
-  // ---- what the tree is made of, and finding the ends of its strings ----
-  // The name switches control immediately. Its separate gear opens details and strand tools in place.
+  // Device and strand controls
   const TICK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
   const unfolded = { id: null, panel: null };       // the scene whose details are showing, if any
   const node = (tag, cls, text) => { const n = document.createElement(tag); if (cls) { n.className = cls; } if (text !== undefined) { n.textContent = text; } return n; };
@@ -1933,7 +1926,7 @@
     });
   }
 
-  // What is inside an opened scene: its devices, whether each is answering, and finding the ends of its strands.
+  // Show the devices, connection status, and strand-end controls for the selected scene.
   function drawSceneDetails(panel, s, id) {
     // Polling and background redraws must not replace an open phone picker.
     const key = detailsKey(s);
@@ -2096,7 +2089,7 @@
   $('pl-rename').addEventListener('click', () => openPlaylistForm('rename'));
   $('pl-cancel').addEventListener('click', () => { plForm = ''; if (state) { show(state); } });
   $('pl-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') { $('pl-save').click(); } });
-  // (chosen to start as the favorites, a playlist not yet named is called Favorites)
+  // Use Favorites as the initial name of a playlist from favorites.
   $('pl-from').addEventListener('change', () => { if ($('pl-from').value === FROM_FAVORITES && !$('pl-name').value.trim()) { $('pl-name').value = 'Favorites'; } });
   $('pl-save').addEventListener('click', async () => {
     const name = $('pl-name').value.trim(), hand = state && plHand(state);

@@ -1,11 +1,6 @@
-"""What the log needs beyond plain sentences: where a line was written from, values made short and safe to write
-down, and a way to follow a function in and out while "Detailed logging" is on.
-
-Nothing here writes anything itself. server.py keeps the log file (log() there) and says whether detail is on
-(STATE); a scene's engine writes through its own note().
-
-Never written down, whatever is asked: PINs, a Hue bridge's keys, session marks. A value kept under a name that
-sounds like one of those is replaced by "(hidden)".
+"""Format log fields and trace function calls during Detailed logging.
+server.py writes the log file and sets STATE. A scene engine writes through note().
+Replace secret values with "(hidden)". These include PINs, Hue bridge keys, and session tokens.
 """
 import functools
 import os
@@ -16,14 +11,14 @@ import time
 import traceback
 
 STATE = {"detail": False}                   # server.py switches this with "Detailed logging"
-# Names under which secrets are kept: "pin", "key", "client_key", "hue-application-key", "password" and the like.
+# Property names for secret values include "pin", "key", "client_key", "hue-application-key", and "password".
 SECRET = re.compile(r"^(?:.*[_\- ])?(?:pin|current|key|clientkey|password|secret|token|sessions?|cookie|challenge|response|hash|salt|username)$", re.I)
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def where(depth=1):
-    """The place a line of the log is written from, as "file.function:line"; depth 1 is whoever called the
-    function that called this."""
+    """Return the source location as file.function:line. At depth 1, use the caller of the current function.
+    """
     try:
         frame = sys._getframe(depth + 1)
     except ValueError:
@@ -34,7 +29,7 @@ def where(depth=1):
 
 
 def thread():
-    """The name of the thread writing, or "" for the main one."""
+    """Return the current thread name, or an empty string for the main thread."""
     name = threading.current_thread().name
     if name == "MainThread":
         return ""
@@ -46,8 +41,9 @@ def thread():
 
 
 def safe(value, limit=160, depth=0):
-    """A value as a few words for the log: long things cut short, raw bytes as their length, and anything kept
-    under a secret-sounding name hidden."""
+    """Format a short log value. Limit long values and show only the length of raw bytes.
+    Hide values whose field names indicate a secret.
+    """
     try:
         if value is None or isinstance(value, (bool, int, float)):
             text = repr(value)
@@ -79,7 +75,7 @@ def safe(value, limit=160, depth=0):
 
 
 def safe_text(raw, limit=400):
-    """What a page sent, for the log: its JSON with secrets hidden, or just how much there was of it."""
+    """Format JSON from a page with secret values hidden. For other data, report only the length."""
     if not raw:
         return ""
     try:
@@ -90,17 +86,17 @@ def safe_text(raw, limit=400):
 
 
 def safe_path(path, limit=300):
-    """A request's address for the log, with any secret-sounding part of its query hidden."""
+    """Format a request URL for the log. Hide secret values in the query parameters."""
     text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(path))[:limit]
     return re.sub(r"([?&])([^=&]*(?:pin|key|pass|secret|token)[^=&]*)=[^&]*", r"\1\2=(hidden)", text, flags=re.I)
 
 
 def tracer(write, expected=()):
-    """Makes a decorator that, while detail is on, writes a function's start (with what it was given), its end
-    (with what it gave back and how long it took) and any error it raised.
-
-    write(text, detail, where): how the lines are written. expected: kinds of error that are part of ordinary
-    running (a light that does not answer, say); those are written in one line, anything else with its traceback."""
+    """Create a decorator for Detailed logging.
+    Write the function inputs at entry and the result and duration at exit.
+    Write each exception with write(text, detail, where).
+    Use one line for an expected error, such as a device timeout. Include a traceback for other errors.
+    """
     def trace(fn):
         name = getattr(fn, "__qualname__", getattr(fn, "__name__", "?"))
         place = "%s.%s" % (os.path.splitext(os.path.basename(getattr(getattr(fn, "__code__", None), "co_filename", "?")))[0], name)
@@ -129,8 +125,9 @@ def tracer(write, expected=()):
 
 
 def trace_all(namespace, names, trace):
-    """Puts trace round the functions of these names in a module's globals or on a class. One that is not there, or
-    is already traced, is left alone."""
+    """Add tracing to the named module or class functions.
+    Omit functions that are missing or already have tracing.
+    """
     for name in names:
         fn = namespace.get(name) if isinstance(namespace, dict) else namespace.__dict__.get(name)
         if callable(fn) and not getattr(fn, "traced", False):

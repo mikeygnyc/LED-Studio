@@ -1,21 +1,18 @@
-// Compose: the engine behind LED Studio's Effect Wizard.
+// Composition engine for the Effect Wizard.
 //
-// An effect made in the wizard is a "composition": a loop length, a base color, a shape, and a stack of layers.
-// Each layer is one kind of movement (stripes, sparkle, comets, snow...) with its own colors and settings, a
-// place on the timeline (when in the loop it is showing, and how it fades in and out) and a way of mixing with
-// what is underneath. This file turns a composition into frames for whatever lights it is given, and describes
-// the kinds of layer and shape so the wizard can offer them.
+// A composition has a loop duration, base color, shape, and layers.
+// Each layer has colors, settings, motion, an active interval, fades, and a blend mode.
+// Convert the composition to frames for the supplied LEDs. Supply layer and shape data to the wizard.
 //
-// It is loaded by the effect runner (so a saved wizard effect is only a few lines: its composition and a call
-// to Compose.animation) and by the wizard's page (for the lists below). It uses Color, Frame and
-// Animation only inside animation().
+// The effect worker loads this module for Compose.animation.
+// The wizard loads it for the layer and shape lists. Only animation() uses Color, Frame, and Animation.
 var Compose = (function () {
   var TAU = Math.PI * 2;
   function frac(v) { return v - Math.floor(v); }
-  function wrap(v) { return v - Math.round(v); }                       // signed distance round a loop: -0.5..0.5
+  function wrap(v) { return v - Math.round(v); }                       // Signed distance along the loop, from -0.5 to 0.5.
   function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
   function smooth(a, b, v) { var s = clamp((v - a) / (b - a)); return s * s * (3 - 2 * s); }
-  function tri(v) { return 1 - Math.abs(2 * frac(v) - 1); }            // 0 up to 1 and back, once per whole number
+  function tri(v) { return 1 - Math.abs(2 * frac(v) - 1); }            // Increase from 0 to 1 and decrease to 0 in each cycle.
   function lcg(seed) { return function () { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }; }
   function rgb(hex) {
     var h = String(hex || '#000000').replace('#', '');
@@ -24,12 +21,10 @@ var Compose = (function () {
     if (isNaN(v)) { v = 0; }
     return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
   }
-  // White, by its color temperature. A color of a layer can be a white chosen on a scale in kelvin (the "W" in the
-  // Effect Wizard): 2000 K is candle-warm, 6500 K daylight-cool. It is kept as the color that white has (kelvin
-  // gives it, kelvinOf knows it again), so everything that handles colors handles it.
-  // On lights with a white LED of their own (RGBW) such a layer uses that LED, which is taken to be a warm white
-  // of 3000 K: the LED shows what of the layer's light is that white, and red, green and blue add the rest (a
-  // little blue and green for a cooler white, red for a warmer one). On other lights it is the color and no more.
+  // Use white color temperatures from 2000 K to 6500 K.
+  // kelvin converts the temperature to a color. kelvinOf reads back the temperature.
+  // For RGBW lights, use the white LED as a 3000 K source.
+  // Add RGB values for the remaining color components. For RGB lights, use the converted color.
   var KELVIN_MIN = 2000, KELVIN_MAX = 6500, KELVIN_STEP = 100, KELVINS = {};
   function kelvin(k) {
     var t = Math.max(1000, Math.min(12000, Number(k) || 3000)) / 100, r, g, b;
@@ -40,8 +35,8 @@ var Compose = (function () {
     return '#' + two(r) + two(g) + two(b);
   }
   for (var kk = KELVIN_MIN; kk <= KELVIN_MAX; kk += KELVIN_STEP) { KELVINS[kelvin(kk)] = kk; }
-  function kelvinOf(hex) { return KELVINS[String(hex || '').toLowerCase()] || 0; }      // the temperature a color is the white of, or 0
-  var WARM = rgb(kelvin(3000));                                                          // the white LED's own color
+  function kelvinOf(hex) { return KELVINS[String(hex || '').toLowerCase()] || 0; }      // Equivalent white color temperature, or 0.
+  var WARM = rgb(kelvin(3000));                                                          // Color of the separate white LED.
   function isWarm(hex) { return kelvinOf(hex) > 0; }
   function hsv(h, s, v, o) {
     var i = Math.floor(frac(h) * 6), f = frac(h) * 6 - i, p = v * (1 - s), q = v * (1 - f * s), u = v * (1 - (1 - f) * s);
@@ -52,15 +47,14 @@ var Compose = (function () {
     var s = Array.prototype.slice.call(values).sort(function (a, b) { return a - b; });
     return s[Math.min(s.length - 1, Math.max(0, Math.round(q * (s.length - 1))))];
   }
-  // How many times something goes round in one loop: a whole number, so the loop joins up. speed 0 means still.
+  // Use an integer cycle count so the loop end matches its start. A speed of 0 gives no motion.
   function cycles(c, speed, secondsEach) {
     return speed <= 0 ? 0 : Math.max(1, Math.round(c.seconds * speed / (5 * secondsEach)));
   }
 
-  // ---------- shapes: what the lights are on ----------
-  // Picking a shape does two things. It decides how patterns are laid onto the lights ("lay": round a cone,
-  // across a flat area, along a line, or round a ring). And it gives the Effect Wizard a stand-in set of lights
-  // in that shape to design on (model), for when the real ones are not set up yet.
+  // Shape models
+  // A shape sets how the pattern maps to a cone, flat surface, line, or ring.
+  // It also supplies a sample model for the wizard before device setup.
   var SHAPES = [
     { id: 'cone', name: 'Tree or cone', lay: 'cone', lights: 420, about: 'Lights wound round something upright: a tree, a bush, a column.' },
     { id: 'cane', name: 'Candy cane', lay: 'line', lights: 140, about: 'A cane or any hooked outline: patterns run along it from end to end.' },
@@ -70,10 +64,10 @@ var Compose = (function () {
     { id: 'ring', name: 'Wreath or ring', lay: 'ring', lights: 150, about: 'Lights going round a center.' },
     { id: 'star', name: 'Star', lay: 'ring', lights: 120, about: 'A star outline: patterns go round it and out from its middle.' }
   ];
-  var SHAPE_BY_ID = Object.create(null);         // no inherited names: "constructor" is not a shape
+  var SHAPE_BY_ID = Object.create(null);         // Accept defined shape names only. "constructor" is not a shape.
   SHAPES.forEach(function (s) { SHAPE_BY_ID[s.id] = s; });
 
-  // A point a fraction s (0..1) of the way along a path of straight pieces.
+  // Find the point at fraction s, from 0 to 1, along the line segments.
   function along(points, s) {
     var total = 0, lens = [], k;
     for (k = 1; k < points.length; k++) { lens.push(Math.hypot(points[k][0] - points[k - 1][0], points[k][1] - points[k - 1][1])); total += lens[k - 1]; }
@@ -85,8 +79,9 @@ var Compose = (function () {
     return points[0];
   }
 
-  // The stand-in lights for a shape, in the same form as a map read from real lights: x and z from -1 to 1,
-  // y from 0 (bottom) to 1 (top), where the full height is drawn about 2.6 units tall.
+  // Return sample light coordinates in the same format as a controller map.
+  // x and z range from -1 to 1. y ranges from 0 at the bottom to 1 at the top.
+  // The preview draws the full height at approximately 2.6 units.
   function model(id) {
     var sh = SHAPE_BY_ID[id] || SHAPES[0], n = sh.lights, coords = [], i, s, p, path = [], k, TALL = 2.6;
     if (sh.id === 'cane') {
@@ -117,29 +112,26 @@ var Compose = (function () {
     return { coords: coords, strings: [[0, n]], ledCount: n };
   }
 
-  // Works out, for every light, where it sits on the shape:
-  //   U  across or round (0..1; on a cone or ring it joins up with itself)
-  //   V  up (0 at the bottom, 1 at the top)
-  //   R  out from the middle (0..1)
-  //   S  along the string, by the order the lights are wired in (0..1)
-  //   PX, PY, PZ  true-ish position for things that live in space (blobs, ripples), about one unit tall
+  // Calculate effect coordinates for each LED.
+  // U is the crosswise coordinate or angle from 0 to 1. It wraps on a cone or ring.
+  // V is 0 at the bottom and 1 at the top. R is radial distance from 0 to 1.
+  // S is the normalized position in wiring order. PX, PY, and PZ are spatial coordinates for a shape approximately one unit high.
   function measure(strip, lay) {
     var n = strip.ledCount, i, X = new Array(n), Y = new Array(n), Z = new Array(n);
     for (i = 0; i < n; i++) { var led = strip.ledAtIndex(i); X[i] = led.x || 0; Y[i] = led.y || 0; Z[i] = led.z || 0; }
     var c = { n: n, U: new Float32Array(n), V: new Float32Array(n), R: new Float32Array(n), S: new Float32Array(n),
-      PX: new Float32Array(n), PY: new Float32Array(n), PZ: new Float32Array(n), shape: lay, strip: strip };       // (strip: the lights as they were given)
+      PX: new Float32Array(n), PY: new Float32Array(n), PZ: new Float32Array(n), shape: lay, strip: strip };       // Use the input strip coordinates.
     var xLo = percentile(X, 0.01), xHi = percentile(X, 0.99), yLo = percentile(Y, 0.01), yHi = percentile(Y, 0.99), zLo = percentile(Z, 0.01), zHi = percentile(Z, 0.99);
     var ex = (xHi - xLo) || 1e-6, ey = (yHi - yLo) || 1e-6, ez = (zHi - zLo) || 1e-6;
     var mx = percentile(X, 0.5), mz = percentile(Z, 0.5), my = (yLo + yHi) / 2;
     for (i = 0; i < n; i++) { c.S[i] = n > 1 ? i / (n - 1) : 0; c.V[i] = clamp((Y[i] - yLo) / ey); }
-    // Lights in one straight run have no "round" and no "up" to speak of, so a cone or wall pattern would give
-    // them all the same color. They are laid out as a line instead: across is along the run.
+    // A straight string has no radius or height variation.
+    // A cone or wall pattern can give the same color to all LEDs. Use distance along the string for the crosswise coordinate.
     var big3 = Math.max(ex, ey, ez), thin = (ex < big3 * 0.02 ? 1 : 0) + (ey < big3 * 0.02 ? 1 : 0) + (ez < big3 * 0.02 ? 1 : 0);
     if (lay !== 'room' && lay !== 'line' && lay !== 'ring' && n > 2 && thin >= 2) { lay = 'line'; c.shape = 'line'; }
     if (lay === 'room') {
-      // A whole scene: several sets of lights standing in a room. Across is the level direction they spread
-      // furthest in (left to right as the Scene Builder shows it), up is up, and depth is kept, so things that
-      // live in space travel through the room.
+      // A whole scene has several sets of lights.
+      // Use the horizontal axis with the greatest spread for across. Keep vertical position and depth for 3D effects.
       var rxx = 0, rzz = 0, rxz = 0;
       for (i = 0; i < n; i++) { rxx += (X[i] - mx) * (X[i] - mx); rzz += (Z[i] - mz) * (Z[i] - mz); rxz += (X[i] - mx) * (Z[i] - mz); }
       var rt = 0.5 * Math.atan2(2 * rxz, rxx - rzz), rc = Math.cos(rt), rs = Math.sin(rt), RH = new Array(n), RD = new Array(n);
@@ -157,7 +149,7 @@ var Compose = (function () {
       for (i = 0; i < n; i++) { c.R[i] = clamp(c.R[i] / rfar); }
       c.wide = 0.5;
     } else if (lay === 'flat') {
-      // Across is the level direction the lights spread furthest in, whichever way the wall faces.
+      // Use the horizontal axis with the greatest spread, regardless of the direction of the wall.
       var sxx = 0, szz = 0, sxz = 0;
       for (i = 0; i < n; i++) { sxx += (X[i] - mx) * (X[i] - mx); szz += (Z[i] - mz) * (Z[i] - mz); sxz += (X[i] - mx) * (Z[i] - mz); }
       var turn = 0.5 * Math.atan2(2 * sxz, sxx - szz), ca = Math.cos(turn), sa = Math.sin(turn), H = new Array(n);
@@ -170,7 +162,7 @@ var Compose = (function () {
       }
     } else if (lay === 'line' || lay === 'ring') {
       var most = Math.max(ex, ey, ez), cxm = (xLo + xHi) / 2, czm = (zLo + zHi) / 2;
-      // A ring is looked at face on: drop whichever direction it is thinnest in.
+      // Use a front view of the ring. Omit its thinnest axis.
       var A = ex >= ez ? X : Z, am = ex >= ez ? cxm : czm, B = Y, bm = my;
       if (ey < Math.min(ex, ez)) { A = X; am = cxm; B = Z; bm = czm; }
       var far = 1e-6;
@@ -182,8 +174,8 @@ var Compose = (function () {
         c.PX[i] = (X[i] - cxm) / most; c.PY[i] = (Y[i] - yLo) / most; c.PZ[i] = (Z[i] - czm) / most;
       }
     } else {
-      // A cone: round the trunk, and up. Its real height is about 2.6 times what the numbers say (Twinkly's
-      // maps squash height), which matters for anything measured in space.
+      // Use angle around the trunk and height for a cone.
+      // Scale the Twinkly map height by approximately 2.6 for spatial effects.
       var wide = 1e-6, tall = ey * 2.6, D = new Array(n);
       for (i = 0; i < n; i++) { D[i] = Math.sqrt((X[i] - mx) * (X[i] - mx) + (Z[i] - mz) * (Z[i] - mz)); }
       wide = percentile(D, 0.98) || 1e-6;
@@ -192,21 +184,20 @@ var Compose = (function () {
         c.R[i] = clamp(D[i] / wide);
         c.PX[i] = (X[i] - mx) / tall; c.PY[i] = (Y[i] - yLo) / ey; c.PZ[i] = (Z[i] - mz) / tall;
       }
-      c.wide = wide / tall;                             // how far out the lights reach, in the same units as PX
+      c.wide = wide / tall;                             // Maximum radial distance in the same units as PX.
     }
     return c;
   }
 
-  // ---------- the kinds of layer ----------
-  // Each has: what to call it, its colors and settings (with their starting values), and how it is drawn:
-  //   prep(c, x)        once, to work out anything that stays the same (x.st keeps it)
-  //   frame(c, x, t)    once a frame, for things that move as a whole
-  //   led(c, x, t, i, o)  for light i at time t (0..1 through the loop): sets o to red, green, blue, cover
-  // "cover" is how much of that light the layer takes over, from 0 (leaves it alone) to 1.
+  // Layer types
+  // Each type has a label, colors, settings, default values, and render functions.
+  // prep(c, x) calculates constant values in x.st. frame(c, x, t) calculates shared frame data.
+  // led(c, x, t, i, o) sets red, green, blue, and cover for LED i at time t from 0 to 1.
+  // Cover sets how much of the previous color the layer replaces, from 0 to 1.
   var S = function (key, label, min, max, def, step) { return { key: key, label: label, kind: 'slider', min: min, max: max, def: def, step: step || 1 }; };
   var O = function (key, label, options, def) { return { key: key, label: label, kind: 'select', options: options, def: def || 0 }; };
   var T = function (key, label, def) { return { key: key, label: label, kind: 'toggle', def: !!def }; };
-  // A color can be for one choice of a setting only (when: the setting's key and the choice): the wizard shows it then.
+  // Use when to show a color control only for the specified setting value.
   var C = function (key, label, def, when) { var k = { key: key, label: label, def: def }; if (when) { k.when = when; } return k; };
   function mix(o, a, b, m, cover) { o[0] = a[0] + (b[0] - a[0]) * m; o[1] = a[1] + (b[1] - a[1]) * m; o[2] = a[2] + (b[2] - a[2]) * m; o[3] = cover; }
   function mix3(o, a, b, c3, m, cover) { if (m < 0.5) { mix(o, a, b, m * 2, cover); } else { mix(o, b, c3, m * 2 - 1, cover); } }
@@ -371,13 +362,11 @@ var Compose = (function () {
         o[0] *= Math.min(1, heat * 1.7); o[1] *= heat; o[2] *= heat;
       } },
 
-    // Water at the foot of the lights, with balls dropping into it. The water is a row of columns round the lights
-    // (or across them), each with a height and a speed and pulled on by its neighbors: a ball that lands pushes
-    // the water down where it hits, and the push runs out both ways as waves. What a ball does when it lands is
-    // one of five things, chosen for each ball when it is made: a plain plop, a crown of spray, a jet that shoots
-    // up a moment after, a skip along the surface before it goes in, or sinking with a trail of bubbles.
-    // All of it is worked out from the same numbers every time, and run through two loops before the first frame,
-    // so that the loop's end meets its start.
+    // Simulate drops in a row of connected water columns around or across the lights.
+    // Each column has a height and velocity. Neighboring columns transmit waves.
+    // A drop pushes a column down and sends waves in both directions.
+    // Each drop selects a splash, spray crown, delayed jet, surface skip, or trail of bubbles.
+    // Use the same initial values for each render. Simulate two loops before the first frame so the join matches.
     { id: 'splash', name: 'Water drops', about: 'Balls dropping into water at the bottom: splashes, spray and waves.', group: 'Nature',
       colors: [C('a', 'Water', '#0a5cff'), C('b', 'Balls', '#ffffff'), C('c', 'Foam and spray', '#bfe9ff')],
       params: [S('level', 'Water level', 1, 10, 4), S('drops', 'Balls dropping', 1, 10, 4), S('splash', 'Splash', 1, 10, 5)],
@@ -851,9 +840,8 @@ var Compose = (function () {
         mix(o, x.c.a, x.c.b, which, clamp(best));
       } },
 
-    // ---------- eight flowing kinds (added December 2026) ----------
-    // Slow, steady movement with no hard edges. Everything that moves goes round a whole number of times in a
-    // loop, so each one joins up with itself however long the loop is.
+    // Eight animated layers from December 2026
+    // Use smooth, continuous motion. Each element completes an integer number of cycles per loop.
 
     { id: 'aurora', name: 'Aurora', about: 'Curtains of light hanging and swaying, like the northern lights.', group: 'Nature',
       colors: [C('a', 'Low', '#2aff8a'), C('b', 'Middle', '#2ad4ff'), C('c', 'High', '#a04aff')],
@@ -988,8 +976,8 @@ var Compose = (function () {
         o[3] = 1;
       } },
 
-    // Any saved effect, used as a layer. The wizard keeps a copy of that effect's script in the layer (src), so
-    // the finished effect needs nothing else. Here the script is run once and its frames kept.
+    // Use a saved effect as a layer. The wizard saves a copy of its script in src.
+    // Run the script once and cache its frames for this layer.
     { id: 'effect', name: 'One of my effects', about: 'Any effect you already have, used as a layer under or over the others.', group: 'My effects',
       colors: [], params: [T('clear', 'Its dark parts are see-through', true), S('repeat', 'Times through per loop (0 = its own pace)', 0, 8, 0)],
       prep: function (c, x) {
@@ -1022,9 +1010,9 @@ var Compose = (function () {
     TYPES.splice(TYPES.length - 1, 0, ty);                // (before "One of my effects", which stays last)
     BY_ID[ty.id] = ty;
   }
-  // A composition that is one layer of a kind that was an effect script (ty.own says so, and keeps the script's
-  // own list of settings) is that effect and nothing else: it offers the settings the script offered, under the
-  // same names and in the same order, so that what was chosen for it on a phone still holds. Returns its kind.
+  // If the composition has one original script layer, use its original settings.
+  // ty.own identifies the script type and its settings. Keep their names and order so older Remote saves still apply.
+  // Return the layer type.
   function ownKind(comp) {
     var Ls = comp && comp.layers;
     if (!Ls || Ls.length !== 1 || !Ls[0] || Ls[0].hidden) { return null; }
@@ -1077,8 +1065,8 @@ var Compose = (function () {
     return { frames: frames, seconds: total * dt, samples: total / stride };
   }
 
-  // How strongly a layer shows at time t: nothing outside its stretch of the loop, easing in and out at the ends.
-  // A layer that fills the whole loop is simply on, so the loop joins up.
+  // Calculate layer opacity at t. Use zero outside its interval and fade at the two ends.
+  // Keep a layer that spans the whole loop on to prevent a seam.
   function envelope(t, s0, s1, fade) {
     if (s0 <= 0.0005 && s1 >= 0.9995) { return 1; }
     if (t < s0 || t > s1) { return 0; }
@@ -1095,13 +1083,13 @@ var Compose = (function () {
     return L;
   }
 
-  // What a wizard effect offers on the mobile view's "Adjust". (Not the loop length: a setting chosen on a phone
-  // is kept when the effect is changed in the wizard, so it would stop the wizard's own length taking effect.)
+  // Return the settings for Adjust in the Remote.
+  // Omit the duration so the Remote does not override a later duration change in the Wizard.
   function settings(comp) {
     var ty = ownKind(comp);
     if (ty) {
-      // The script's own settings, starting where the composition has them: its length, the layer's numbers, and
-      // the layer's colors (as the palette they are, if they are one of the script's; else in place of its first).
+      // Start the script settings with the composition duration, layer values, and layer colors.
+      // Use the matching script palette or replace its first palette.
       var L = comp.layers[0];
       return ty.own.settings.map(function (s) {
         var out = JSON.parse(JSON.stringify(s));
@@ -1125,11 +1113,10 @@ var Compose = (function () {
       { paramName: 'speed', title: 'Speed', type: 'slider', defaultValue: 5, minValue: 1, maxValue: 10 },
       { paramName: 'brightness', title: 'Brightness', type: 'slider', defaultValue: 10, minValue: 1, maxValue: 10 }
     ];
-    // Then each layer's own: its colors (one set, each color of it changeable) and its sliders, starting where the
-    // effect has them. They come after the two above and keep to the layers' order, so what was chosen for Speed
-    // and Brightness before these were offered still holds. "group" is the layer's name, for a heading over its own.
-    // Each is named by the layer's place and its kind, so what was chosen for one kind of layer is never given to another.
-    // (An effect for a whole scene is not changed this way: its layers are too many, and each is on its own lights.)
+    // Add layer colors and sliders in layer order after Speed and Brightness.
+    // Keep their original positions so earlier settings still apply.
+    // group is the layer label. Use the layer index and type to distinguish settings.
+    // Omit this list for whole-scene effects, which can have many layers on different sets of lights.
     if (comp && !comp.room) {
       var met = {};
       (comp.layers || []).forEach(function (L, k) {
@@ -1216,9 +1203,9 @@ var Compose = (function () {
       if (fps < 1 || fps > 60) { throw new Error('This loop is too long or short to stream.'); }
     }
     var bright = (opts.brightness === undefined ? 10 : Number(opts.brightness)) / 10;
-    // A whole-scene effect is drawn for every set of lights in the scene at once. The page says where each set's
-    // lights are in the list (strip.parts: id, first, count, own coordinates and shape). Drawn without that, on
-    // one set of lights alone, it is an ordinary effect.
+    // Render a whole-scene effect across all sets at their current positions.
+    // strip.parts has each set's ID, first LED, count, local coordinates, and shape.
+    // Without strip.parts, render for one set of lights.
     var room = comp.room && strip.parts && strip.parts.length ? strip.parts : null;
     var c = measure(strip, room ? 'room' : (SHAPE_BY_ID[comp.shape] || SHAPES[0]).lay);
     c.seconds = designed; c.frames = frames; c.fps = fps;

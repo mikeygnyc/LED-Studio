@@ -1,11 +1,11 @@
-// A QR code for a short piece of text, such as the address of the mobile view: worked out here, so that nothing
-// has to be fetched from anywhere. Bytes as they are (UTF-8), error correction level M, the six smallest sizes
-// (versions 1 to 6: up to 106 bytes), which is far more than an address needs. Longer text gets no code (null).
+// Make a QR code locally for a short text value, such as the Remote address.
+// Use UTF-8, error correction level M, and QR versions 1 through 6.
+// Return null for more than 106 bytes.
 
-// For each version: codewords in all, blocks they are split into, error-correction codewords in each block.
+// Per-version total codewords, block sizes, and error correction codewords per block.
 const VERSIONS = [null, [26, 1, 10], [44, 1, 16], [70, 1, 26], [100, 2, 18], [134, 2, 24], [172, 4, 16]];
 
-// ---- arithmetic in the field the error correction is worked in (GF(256), x^8 + x^4 + x^3 + x^2 + 1) ----
+// Error correction arithmetic in GF(256) with polynomial x^8 + x^4 + x^3 + x^2 + 1.
 function times(x, y) {
   let z = 0;
   for (let i = 7; i >= 0; i--) {

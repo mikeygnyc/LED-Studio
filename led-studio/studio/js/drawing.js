@@ -1,4 +1,4 @@
-// Camera angles are only a drawing aid. A stroke always addresses physical LED numbers.
+// Use the camera view for drawing. Store each stroke with physical LED numbers.
 const faces = {
   front: [0, 0], back: [180, 0], side: [90, 0], left: [-90, 0],
   top: [0, 90], bottom: [0, -90], iso: [45, 35.264]
@@ -16,7 +16,7 @@ function rotatePoints(dots, [yaw, pitch], reverse) {
   }
 }
 
-// Window starts bottom left and closes along the sill. Doorway leaves that edge open.
+// Start the window outline at the bottom left and close it along the sill. Keep the bottom of the doorway open.
 export function drawingPoints(coords, parts, view, ratio, reverse, yScale, angles) {
   const dots = [], spatial = !guideOnly(view);
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -26,8 +26,8 @@ export function drawingPoints(coords, parts, view, ratio, reverse, yScale, angle
       const index = p.first + k, i = 3 * index;
       const dot = {index, part: p, number: k + 1};
       if (spatial) {
-        // Even a single visible part keeps its bends and rotation in the scene.
-        // Only a standalone map uses positive Z away from the viewer.
+        // Keep the scene bends and rotation for a single visible part.
+        // A standalone map uses positive Z away from the viewer.
         const xyz = [coords[i], coords[i + 1] * yScale, coords[i + 2] * (p.id ? 1 : -(p.depthScale || 1))];
         for (let j = 0; j < 3; j++) { lo[j] = Math.min(lo[j], xyz[j]); hi[j] = Math.max(hi[j], xyz[j]); }
         [dot.wx, dot.wy, dot.wz] = xyz;

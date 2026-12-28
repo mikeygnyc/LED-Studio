@@ -8,7 +8,7 @@ const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const source = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
 const run = [
   source('async function saveStep(', 'async function openEditor('),
-  source('function savingDesign(', '// ---- designs made').replace(
+  source('function savingDesign(', 'const redo =').replace(
     "const { publishDesign } = await saveStep(() => import('./publish.js'));", ''),
   'saveDesign'
 ].join('\n');

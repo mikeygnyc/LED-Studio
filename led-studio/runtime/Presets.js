@@ -1,21 +1,18 @@
-// Presets: the kinds of layer that were effect scripts.
+// Layer types from bundled effect scripts.
 //
-// Some of the effects that come with LED Studio were written as scripts: code that works out every light's color
-// for every frame. Each of them is here as a kind of layer, so that the effect is a composition like any other
-// (one layer of its kind) and opens in the Effect Wizard, where its colors and settings can be changed and other
-// layers put over or under it.
+// Each original script calculates the LED colors of each frame.
+// Use it as a layer so the Effect Wizard can edit its colors and settings or combine it with other layers.
 //
-// A kind's drawing is the script's own code, as it was written: it reads the lights, its settings and its colors
-// in the way a script does, and where it used to hand a finished frame over it now waits (yield) until the next
-// one is asked for. What it draws is therefore what the script drew, to the last number.
+// Each layer uses the original render code and reads the same LED positions, settings, and colors.
+// It yields each completed frame on request. The frame values stay the same as in the original script.
 //
 // This file is made from those scripts by a program; the scripts themselves are in LED Studio's history.
 (function () {
   if (typeof Compose === 'undefined' || !Compose.add) { return; }
   var LETTERS = 'abcdefghijkl';
 
-  // What a script is given to draw with, for one layer on one set of lights: its settings as the layer has them,
-  // the lights, and a frame that writes into the layer's own row of colors (buf).
+  // Supply the original script with layer settings, LED positions, and a frame.
+  // The frame writes color values to the layer buffer buf.
   function start(def, wells, body, c, x) {
     var n = c.n, buf = new Float64Array(n * 3), st = { buf: buf, at: -1, run: null };
     var strip = { ledCount: n, maxFrameRate: c.fps, movieCapacity: 1e9, ledAtIndex: function (i) { return c.strip.ledAtIndex(i); } };
@@ -39,8 +36,8 @@
     return st;
   }
 
-  // Makes a kind of layer of a script: its sliders are the layer's settings (all but the loop's length, which is
-  // the composition's), and the colors of its palette are the layer's colors.
+  // Convert an effect script to a layer type. Use its sliders and palette.
+  // Set the loop duration in the composition.
   function preset(def, body) {
     var colors = [], params = [], wells = {};
     def.settings.forEach(function (s) {

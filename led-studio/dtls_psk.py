@@ -1,14 +1,9 @@
-"""An encrypted UDP connection of the one kind a Hue bridge wants for streaming: DTLS 1.2 with a pre-shared key and
-AES-128 in GCM mode (TLS_PSK_WITH_AES_128_GCM_SHA256). Python has no DTLS of its own, and LED Studio installs
-nothing besides Python, so the little that is needed is written out here: AES, GCM, the TLS key derivation and
-the DTLS handshake for this single cipher suite. It is a client only.
-
-    link = Connection(address, 2100, identity=b"<the app key>", key=bytes.fromhex("<the client key>"))
-    link.send(message)          # one datagram of application data
-    link.close()
-
-It is checked against OpenSSL (see the tests): the two must agree on every byte, or nothing gets through.
-This protects a stream of colors on a home network. It has not been reviewed for anything more than that.
+"""Open a DTLS 1.2 client connection for Hue streaming.
+Use TLS_PSK_WITH_AES_128_GCM_SHA256 with the application key as the identity and the client key as the shared key.
+The Python standard library has no DTLS implementation. This module implements the one cipher suite required by Hue.
+Create Connection(address, 2100, identity=app_key, key=bytes.fromhex(client_key)).
+Call send() with one datagram of application data. Call close() at the end of the stream.
+The tests check interoperability with OpenSSL. The module has only had review for Hue streaming on a local network.
 """
 import hashlib
 import hmac
@@ -17,13 +12,13 @@ import socket
 import struct
 import time
 
-# ---------- AES-128, encryption only (GCM never decrypts with the block cipher) ----------
+# AES-128 encryption for GCM.
 
 _SBOX = []
 
 
 def _tables():
-    """The S-box and the four combined round tables, worked out once."""
+    """Calculate and cache the S-box and four combined round tables."""
     p = q = 1
     box = [0] * 256
     while True:
@@ -88,7 +83,7 @@ class AES128:
             ((s[d >> 24] << 24) | (s[(a >> 16) & 255] << 16) | (s[(b >> 8) & 255] << 8) | s[c & 255]) ^ w[43])
 
 
-# ---------- GCM ----------
+# Galois/Counter Mode (GCM).
 
 class GCM:
     """AES-128-GCM with a 12-byte nonce and a 16-byte tag."""
@@ -96,7 +91,7 @@ class GCM:
     def __init__(self, key):
         self.aes = AES128(key)
         h = int.from_bytes(self.aes.encrypt(bytes(16)), "big")
-        # For multiplying by H in the GCM field a byte at a time: table[i][b] is (b at byte i) times H.
+        # Multiply by H in the GCM field one byte at a time. table[i][b] gives the product for byte b at position i.
         self.table = []
         v = h
         powers = []                                 # H times x^k for k = 0..127
@@ -134,14 +129,14 @@ class GCM:
         return b"".join(out)[:length]
 
     def seal(self, nonce, plain, aad):
-        """Returns the ciphertext followed by its tag."""
+        """Return the ciphertext followed by its authentication tag."""
         ks = self._stream(nonce, len(plain))
         text = bytes(a ^ b for a, b in zip(plain, ks))
         tag = self._ghash(aad, text) ^ int.from_bytes(self.aes.encrypt(nonce + b"\x00\x00\x00\x01"), "big")
         return text + tag.to_bytes(16, "big")
 
     def open(self, nonce, sealed, aad):
-        """Returns the plaintext, or None if the tag does not match."""
+        """Return the plaintext if the authentication tag matches, or None if it does not."""
         if len(sealed) < 16:
             return None
         text, tag = sealed[:-16], sealed[-16:]
@@ -152,7 +147,7 @@ class GCM:
         return bytes(a ^ b for a, b in zip(text, ks))
 
 
-# ---------- the TLS 1.2 key derivation ----------
+# TLS 1.2 key derivation.
 
 def prf(secret, label, seed, length):
     seed = label + seed
@@ -163,7 +158,7 @@ def prf(secret, label, seed, length):
     return out[:length]
 
 
-# ---------- DTLS 1.2, client side, PSK only ----------
+# DTLS 1.2 client with pre-shared keys.
 
 VERSION = b"\xfe\xfd"                              # DTLS 1.2
 SUITE = b"\x00\xa8"                                # TLS_PSK_WITH_AES_128_GCM_SHA256
@@ -191,7 +186,7 @@ class Connection:
             raise
         self.open = True
 
-    # ----- records -----
+    # Record processing
 
     def _record(self, kind, body):
         number = struct.pack(">H", self.epoch) + self.seq.to_bytes(6, "big")
@@ -203,7 +198,7 @@ class Connection:
         return bytes([kind]) + VERSION + number + struct.pack(">H", len(body)) + body
 
     def _records(self, datagram):
-        """The records in one datagram, decrypted where they are encrypted: [(type, body)]."""
+        """Read and decrypt the records in a datagram. Return (type, body) pairs."""
         found, at = [], 0
         while at + 13 <= len(datagram):
             kind = datagram[at]
@@ -221,10 +216,10 @@ class Connection:
             found.append((kind, body))
         return found
 
-    # ----- the handshake -----
+    # Handshake
 
     def _message(self, kind, body, number):
-        """One handshake message with its DTLS header (never split into pieces: they are all small)."""
+        """Build one handshake message with its DTLS header. Use one fragment for the full message."""
         size = len(body).to_bytes(3, "big")
         return bytes([kind]) + size + struct.pack(">H", number) + b"\x00\x00\x00" + size + body
 
@@ -267,7 +262,8 @@ class Connection:
                             collected[number] = (what, bytes(buf[2]))
 
         def flight(datagrams, want, deadline, late="The other end did not answer in time."):
-            """Sends, then waits until want() says the answer is complete; sends again if nothing comes."""
+            """Send a handshake flight. Wait until want() confirms a complete reply. Send again after a timeout.
+            """
             wait = 1.0
             while True:
                 for d in datagrams:
@@ -288,7 +284,7 @@ class Connection:
                 wait = min(wait * 2, 4.0)
 
         deadline = time.monotonic() + timeout
-        # 1. Hello. A server that is being careful answers with a cookie to send back, and the hello is sent again.
+        # 1. Send ClientHello. If the server asks for a cookie, send ClientHello again with the cookie.
         hello = self._message(CLIENT_HELLO, self._hello(random, b""), 0)
         mine = 1                                    # the number of this side's next handshake message
         flight([self._record(HANDSHAKE, hello)], lambda: 0 in collected, deadline)
@@ -325,14 +321,14 @@ class Connection:
             raise DTLSError("The other end's answer made no sense.")
         after_done = last + 1
 
-        # 2. The keys, from the shared key and the two random numbers.
+        # 2. Derive the keys from the shared key and both random values.
         n = struct.pack(">H", len(self.psk))
         master = prf(n + bytes(len(self.psk)) + n + self.psk, b"master secret", random + server_random, 48)
         block = prf(master, b"key expansion", server_random + random, 40)
         out, inn = GCM(block[0:16]), GCM(block[16:32])
         out_iv, in_iv = block[32:36], block[36:40]
 
-        # 3. This side's key exchange (just the name of the key), the switch to encryption, and the final check.
+        # 3. Send the key identity, change to encryption, and check the finished message.
         exchange = self._message(CLIENT_KEY_EXCHANGE, struct.pack(">H", len(self.identity)) + self.identity, mine)
         transcript += exchange
         first = self._record(HANDSHAKE, exchange) + self._record(CHANGE_CIPHER, b"\x01")
@@ -349,10 +345,10 @@ class Connection:
             raise DTLSError("The other end does not have the same key.")
         self.sock.settimeout(None)
 
-    # ----- afterwards -----
+    # Application data
 
     def send(self, data):
-        """Sends one datagram of application data."""
+        """Send one datagram of application data."""
         if not self.open:
             raise DTLSError("The connection is closed.")
         self.sock.send(self._record(DATA, data))

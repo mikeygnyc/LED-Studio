@@ -1,28 +1,28 @@
 # Run in an Apple container
 
-For a Mac with Apple silicon that is **on the same network as your lights** and stays awake, with Apple's [`container`](https://github.com/apple/container) installed. Docker is not needed.
+Use a Mac with Apple silicon. Install Apple’s [`container`](https://github.com/apple/container) tool. Connect the Mac to the same network as the lights. Keep the Mac awake during light playback.
 
-An earlier release was tried with `container` 1.7.1 on macOS 27.2, driving one 400-light Twinkly string.
+An earlier test used `container` 1.7.1 on macOS 27.2 with one Twinkly string of 400 lights.
 
 ## Install
 
-1. Start the container service and pull the BETA8 image for Apple silicon.
+1. Start the container service. Download the BETA8 image for Apple silicon.
 
    ```bash
    container system start
    container image pull ghcr.io/kloozek09/led-studio:v1.392-BETA8-apple
    ```
 
-   To build from source, run `container build --pull -f Containerfile -t led-studio:local .` in a copy of the repository. Use `led-studio:local` as the image in the next two steps.
+   To build from source, run `container build --pull -f Containerfile -t led-studio:local .` in a copy of the repository. Use the `led-studio:local` image in steps 2 and 3.
 
-2. Make a volume for your data, and give it to the user LED Studio runs as:
+2. Create a data volume. Set the owner of the volume to the user ID and group ID of the server.
 
    ```bash
    container volume create led-studio-data
    container run --rm -u 0 -v led-studio-data:/data --entrypoint chown ghcr.io/kloozek09/led-studio:v1.392-BETA8-apple 10001:10001 /data
    ```
 
-3. Start it, with your own time zone and home network in place of these. If your Mac's address is `192.168.1.20`, your network is `192.168.1.0/24`.
+3. Replace the example time zone and network with your values. If the Mac uses address `192.168.1.20` on a `/24` network, use `192.168.1.0/24`. Start the container.
 
    ```bash
    container run -d --name led-studio \
@@ -35,44 +35,57 @@ An earlier release was tried with `container` 1.7.1 on macOS 27.2, driving one 4
      ghcr.io/kloozek09/led-studio:v1.392-BETA8-apple
    ```
 
-4. On the Mac, open `http://127.0.0.1:8080/studio/` and follow the Setup Wizard. Phones use `http://<the Mac's address>:8080/`.
+4. On the Mac, open `http://127.0.0.1:8080/studio/`. Follow the instructions in the Setup Wizard. To open the Remote on a phone, use `http://<address>:8080/`. Replace `<address>` with the IP address of the Mac.
 
-Anyone on your WiFi can open it until you set a PIN. To keep it to the Mac alone, use `-p 127.0.0.1:8080:8080` and `-p 127.0.0.1:8443:8443`.
+Users on your Wi-Fi network can open the Remote until you set a PIN. To limit access to the Mac, use `-p 127.0.0.1:8080:8080` and `-p 127.0.0.1:8443:8443`.
 
-## Finding your lights
+## Device discovery
 
-The container has a network of its own, and the usual search, a broadcast, does not leave it. With `LED_STUDIO_FIND_IN` set, the search also asks each address in your home network in turn. That needs no extra permissions, and it only happens when the Setup Wizard searches. It takes private networks of up to 256 addresses (`/24`), up to four of them with commas between.
+The container uses a separate network. UDP broadcasts stay on that network. If you set `LED_STUDIO_FIND_IN`, the Setup Wizard also sends a discovery request to each host address. The variable accepts up to four private IPv4 networks. Use a comma between networks. Use a prefix from `/20` through `/32` for each network.
 
-Without it, type each set's address into the Setup Wizard's address box and press **Add**.
+For example, `192.168.0.0/22` covers addresses from `192.168.0.0` through `192.168.3.255`. A larger network can increase the search time.
 
-## Day to day
+Without this variable, enter each controller address in the Setup Wizard. Select **Add** after each address.
 
-| To do this | Run this |
+## Operation
+
+| Task | Command |
 |---|---|
-| Start it after the Mac restarts | `container system start`, then `container start led-studio` |
-| Stop it | `container stop led-studio` |
-| See what it is saying | `container logs led-studio` |
-| Forgot a PIN | `container exec led-studio python /app/server.py --clear-pin` |
+| Start LED Studio after the Mac restarts | Run `container system start`. Run `container start led-studio`. |
+| Stop LED Studio | `container stop led-studio` |
+| Read the server log | `container logs led-studio` |
+| Clear the PIN | `container exec led-studio python /app/server.py --clear-pin` |
 
-Leave the port set to 8080 on LED Studio's Advanced page.
+Keep the port at 8080 on the **Advanced** page in LED Studio.
 
 ## Update
 
-Back up your volume. Pull the new version or rebuild the image from source (step 1). If you used the separate BETA8 test installation, substitute `led-studio-beta` as the container name below and reuse your original run command with the new image. Keep the volume `led-studio-beta-data` and port settings 18080 and 18443. Then remove the old container and start a new one (step 3):
+1. Make a backup of the data volume.
+2. Download the new image. For a local image, build it again as shown in step 1 of [Install](#install).
+3. Stop and remove the old container.
 
-```bash
-container stop led-studio
-container rm led-studio
-```
+   ```bash
+   container stop led-studio
+   container rm led-studio
+   ```
 
-Your setup and effects are in the `led-studio-data` volume, so they are kept.
+4. Start the container with the new image. See step 3 of [Install](#install).
+
+For a separate BETA8 test installation, use the container name `led-studio-beta`. Use the original run command with the new image. Keep the volume `led-studio-beta-data` and ports 18080 and 18443.
+
+The data volume keeps your configuration and effects when you remove the container.
 
 ## Remove
 
+Stop and remove the container.
+
 ```bash
 container stop led-studio
 container rm led-studio
-container volume delete led-studio-data
 ```
 
-The last line deletes your setup and effects.
+Delete the data volume only if you want to delete your configuration and effects.
+
+```bash
+container volume delete led-studio-data
+```

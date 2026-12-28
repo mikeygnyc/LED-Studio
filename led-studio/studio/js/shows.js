@@ -1,11 +1,10 @@
-// The Playlists and Schedule pages.
+// Playlists and Schedule pages.
 //
-// A playlist is a named list of effects that play in turn. Playlists belong to the whole server: any of them can be
-// started on a scene, or on a sync group (every scene of the group then plays it in step), so one group can run one
-// playlist while another group runs another. A playlist either holds effects picked by hand, in the order they
-// play, or follows a category and holds whatever is in that category.
+// A playlist is a named list of effects in playback order.
+// Any scene or sync group can play a playlist. A sync group uses synchronized playback.
+// A playlist contains selected effects or the current effects in a category.
 //
-// The Schedule page shows every scene's timers in one list, in the order they come round in a day.
+// The Schedule page lists all scene timers in time order.
 
 import { thumbFit } from './shape.js';
 import { playlistQueue } from './playlist-edits.js';

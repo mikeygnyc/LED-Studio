@@ -1,6 +1,6 @@
-// One picture: a color for every light. An effect is a row of these, shown one after another.
+// Frame with one color for each LED. An effect plays a sequence of frames.
 //
-// This file is LED Studio's own. The names are the ones effect scripts of this kind are written against.
+// Keep the API names for compatible effect scripts.
 
 function Frame(size) {
   this.size = size;
@@ -8,19 +8,19 @@ function Frame(size) {
   for (var i = 0; i < size; i++) { this.colors.push(Color.blackColor()); }
 }
 
-// A frame for that many lights, all off.
+// Create a frame in which all LEDs are off.
 Frame.frameWithLedCount = function (size) {
   return new Frame(size);
 };
 
-// Several such frames at once.
+// Create the specified number of frames with all LEDs off.
 Frame.framesWithLedCountFramesCount = function (ledCount, frameCount) {
   var frames = [];
   for (var i = 0; i < frameCount; i++) { frames.push(new Frame(ledCount)); }
   return frames;
 };
 
-// Gives one light a color. The frame keeps its own copy, so changing the color afterwards does not change the frame.
+// Set the LED color from a copy of the input. Later changes to the input do not change this frame.
 Frame.prototype.setColorForLedAtIndex = function (color, index) {
   this.colors[index] = new Color(color.r, color.g, color.b, color.white);
 };
@@ -33,12 +33,12 @@ Frame.prototype.setColorForAllLeds = function (color) {
   for (var i = 0; i < this.size; i++) { this.colors[i] = color; }
 };
 
-// Takes the colors, in order, from a list that has one for every light.
+// Set every LED color in order from the input list.
 Frame.prototype.setColorsFromBuffer = function (buffer) {
   for (var i = 0; i < this.size; i++) { this.colors[i] = buffer[i]; }
 };
 
-// Gives one light a color made darker: 0 leaves it as it is, 1 turns it off.
+// Set an LED color at a lower level. A ratio of 0 keeps the level. A ratio of 1 sets it to off.
 Frame.prototype.setColorDimmedByForLedAtIndex = function (color, ratio, index) {
   var kept = 1 - (ratio > 1 ? 1 : ratio < 0 ? 0 : ratio);
   this.colors[index] = new Color(color.r * kept, color.g * kept, color.b * kept, color.white * kept);

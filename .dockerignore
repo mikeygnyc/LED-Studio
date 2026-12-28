@@ -1,4 +1,4 @@
-# Only the program and its start-up script go into the container.
+# Include the application and startup script in the build context.
 .git
 docs
 windows
@@ -9,10 +9,9 @@ led-studio/tools
 **/__pycache__
 **/*.pyc
 **/*.tmp
-# Nothing of the setup on the computer the image is built on goes in: its lights, their map, the designs and
-# pictures made for them, scenes, playlists, timers, the PIN, a Hue bridge's keys, the secure port's own key, what
-# phones read of their mapping passes, backups and logs. (An image built by GitHub from the repository has none of
-# these anyway; this is for one built by hand in a folder LED Studio has been run in.)
+# Exclude local installation data from the image.
+# This includes device configuration, maps, effects, scenes, playlists, timers, PINs, and keys.
+# It also includes pass data, backups, and logs.
 led-studio/logs
 led-studio/server.log
 led-studio/server.log.old

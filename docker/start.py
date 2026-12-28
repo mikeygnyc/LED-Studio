@@ -1,12 +1,9 @@
-"""Starts LED Studio inside its container.
-
-The server keeps the effects made in it beside its own pages (studio/my-effects). In a container that folder
-would vanish with every update, so the effects live in the data folder instead and the server's folder is a link
-to it. The effects that come with LED Studio are copied there once each: one that has been changed is never
-overwritten, and one that has been deleted does not come back.
-
-  python start.py             get the effects in place, then run the server (this program becomes the server)
-  python start.py --healthy   for the container's health check: 0 if LED Studio's page answers, otherwise 1
+"""Start LED Studio in a container.
+The server uses studio/my-effects next to the Studio page.
+A symbolic link connects that path to the persistent data folder.
+The startup script offers each bundled effect one time. It keeps edits and does not restore deleted effects.
+Run python start.py to prepare the effects and replace this process with the server.
+Run python start.py --healthy for a health check. It exits with 0 if Studio replies or 1 if it does not.
 """
 import http.client
 import os
@@ -24,7 +21,7 @@ OFFERED = os.path.join(DATA, "effects-offered.txt")     # the bundled effects th
 
 
 def offer_effects():
-    """Copies in the bundled effects that this data folder has not been offered before. Returns how many."""
+    """Copy bundled effects that this data folder has not received. Return the number of copies."""
     os.makedirs(MINE, exist_ok=True)
     try:
         with open(OFFERED, encoding="utf-8") as f:
@@ -46,7 +43,7 @@ def offer_effects():
 
 
 def link_effects():
-    """Makes the server's effects folder a link to the one in the data folder."""
+    """Use a symbolic link from the server's effects path to the data folder."""
     if os.path.islink(LINK):
         if os.path.realpath(LINK) == os.path.realpath(MINE):
             return
@@ -60,7 +57,7 @@ def healthy():
     try:
         said = subprocess.run([sys.executable, os.path.join(APP, "server.py"), "--show-ports"], capture_output=True, text=True, timeout=10).stdout.split()
         port = int(said[1]) if len(said) == 2 else 8080
-        # (LED Studio itself, by the name it answers with: not just anything that has the port)
+        # Identify LED Studio from the response name before you report a healthy server.
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         try:
             conn.request("GET", "/api/secure")

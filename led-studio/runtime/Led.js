@@ -1,6 +1,6 @@
-// One light: which one it is on the string (index) and where it sits (x, y, z).
+// LED index in wiring order and its x, y, and z coordinates.
 //
-// This file is LED Studio's own. The names are the ones effect scripts of this kind are written against.
+// Keep the API names for compatible effect scripts.
 
 function Led(index) {
   this.index = index;

@@ -1,14 +1,13 @@
-// The whole scene as one list of lights: every scene's lights, standing where the Scene Builder has them.
-// The Effect Wizard draws a whole-scene effect over this list in one go, and each scene is then given its own
-// part of the result.
+// Make one list of LED positions from all scenes in the Scene Builder.
+// The Effect Wizard renders a full-scene effect for this list. Each scene receives its own frames.
 
 import { shapeOf, turnOf, placeFor, sceneTall, sceneDeep, canBend, stringGap, stringShape, perOf } from './builder.js';
 import { standing, fillsItself } from './solid.js';
 import { MODELS } from './models.js';
 import { multiply } from './viewer.js';
 
-// What kind of shape a set of lights makes, so that a layer given "its own copy on each set" is laid out to suit:
-// one long run, something flat (a wall, a curtain, a window), or something upright with lights all round it.
+// Select the layer shape for a copy on each set of lights.
+// Use a line, a flat shape, or a vertical shape with lights on all sides.
 function layOf(coords) {
   const n = Math.floor(coords.length / 3), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < n; i++) {
@@ -33,8 +32,8 @@ export async function loadRoom() {
   const every = listed.scenes.filter((s) => s.setup);                // a set's usual place goes by its turn among them all, as in the Scene Builder
   const ready = every.filter((s) => !left.includes(s.id));
   const parts = [], world = [];
-  // The picture's own dots. The Scene Builder draws every LED of a strip that is driven in sections, and one size
-  // of dot for each set; the pictures made from this list are drawn the same way (dots, of, sizes below).
+  // Use the Scene Builder point layout for the preview.
+  // Include all physical LEDs of a strip that uses color sections. Set a point size per set.
   const dotWorld = [], dotOf = [], dotSize = [];
   let first = 0;
   for (let i = 0; i < ready.length; i++) {
@@ -109,13 +108,12 @@ export async function loadRoom() {
     dots[3 * i + 1] = (dotWorld[3 * i + 1] - lo[1]) / scale;
     dots[3 * i + 2] = -(dotWorld[3 * i + 2] - (lo[2] + hi[2]) / 2) / scale;
   }
-  // A model stands in the picture as its lights do: the room -> picture step above, as a matrix (the viewer turns
-  // depth round again as it draws, so here depth is not turned).
+  // Transform each model into preview coordinates with the same matrix as its lights.
+  // Keep the depth direction here. The viewer reverses depth during rendering.
   const into = [1 / scale, 0, 0, 0, 0, 1 / scale, 0, 0, 0, 0, 1 / scale, 0, -(lo[0] + hi[0]) / 2 / scale, -lo[1] / scale, -(lo[2] + hi[2]) / 2 / scale, 1];
   for (const p of parts) { if (p.stands) { p.solid = { name: p.model, world: multiply(into, p.stands.world), turn: p.stands.turn }; } }
-  // How big to draw each light. The viewer's usual size suits a tree filling the picture, where a light's nearest
-  // neighbour is about 0.035 away. Here each set gets a size to match how closely its own lights are packed in
-  // this picture: a tree that is a small part of it gets small dots, a roofline's well-spaced lights bigger ones.
+  // Set the point size for each group from its LED spacing in the preview.
+  // The standard viewer size assumes a tree that fills the preview and has adjacent LEDs about 0.035 units apart.
   const scales = new Float32Array(first);
   for (const p of parts) {
     const gaps = [], step = Math.max(1, Math.floor(p.count / 150));
@@ -135,8 +133,8 @@ export async function loadRoom() {
   const groups = new Set(parts.map((p) => p.group));
   return {
     parts, count: first, coords: Float64Array.from(world), view, high: (hi[1] - lo[1]) / scale || 0, scales, strings: parts.map((p) => [p.first, p.count]),
-    // For a picture drawn as the Scene Builder's is (viewer.setRoom): where each dot is, which light it shows, its
-    // size, and the Scene Builder's own dot size brought into this picture's scale.
+    // Return point positions, LED indexes, and sizes for viewer.setRoom.
+    // Convert the Scene Builder point size to the preview scale.
     dots, of: Uint32Array.from(dotOf), sizes: Float32Array.from(dotSize), unit: 0.03 / scale,
     // One timeline for the room. Each controller can take its own frames from the fastest drawing.
     playbackFps: Math.max(0, ...parts.map(p => p.playbackFps || 0)) || null,

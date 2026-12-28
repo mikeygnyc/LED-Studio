@@ -62,9 +62,9 @@ const phone = {
 const page = runInNewContext([
   section('async function saveStep(', 'async function openEditor('),
   section('const profileFor =', 'function newId()'),
-  section('async function saveDesign(', '// ---- designs made'),
+  section('async function saveDesign(', 'const redo ='),
   section('const toRedo =', 'const mapping ='),
-  section('function drawAgain(', '// (a map kept on this phone'),
+  section('function drawAgain(', "window.addEventListener('led-map-kept'"),
   '({ redrawOld, saveDesign })'
 ].join('\n'), Object.assign(phone, { AbortController }));
 
@@ -105,7 +105,7 @@ const adjust = runInNewContext([
   section('async function saveStep(', 'function closeEditor('),
   section('function generate(', 'function regenerateSoon('),
   section('const profileFor =', 'function newId()'),
-  section('async function saveDesign(', '// ---- designs made'),
+  section('async function saveDesign(', 'const redo ='),
   section('function drawAgain(', 'async function redrawOld('),
   '({openEditor,generate,saveDesign})'
 ].join('\n'), {

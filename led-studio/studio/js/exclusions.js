@@ -1,5 +1,5 @@
-// Shared by Studio's Tools page and the remote. Addresses are relative to the page so its own
-// port and PIN apply. Each selection carries its scene and controller independently of the page.
+// Share the exclusion editor between Studio Tools and the Remote.
+// Relative URLs retain the page port and PIN. Each selection identifies its own scene and controller.
 const style = `
 #led-exclude { width:min(462px,calc(100vw - 20px)); max-height:94dvh; padding:18px; margin:auto; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:24px; box-shadow:0 20px 80px #0004; font:inherit; overscroll-behavior:contain; }
 #led-exclude::backdrop { background:var(--scrim); }
@@ -129,8 +129,8 @@ export async function openExclusions(scene) {
     if (box.inert) { return; }
     box.inert = true;
     stop();
-    // Send the stop before dismissing, even if the user leaves immediately after Done.
-    // A lost connection must not trap the user here. The server also expires unattended previews.
+    // Send the stop request before closing the editor.
+    // Let the editor close if the connection fails. The server also ends idle previews after a timeout.
     await Promise.race([queue, new Promise((resolve) => setTimeout(resolve, 1200))]);
     box.close();
   }

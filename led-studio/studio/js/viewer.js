@@ -1,4 +1,4 @@
-// 3D view of the tree: every LED is a glowing point, drawn with plain WebGL (no libraries).
+// Draw each LED as a glowing point in a 3D view with WebGL.
 
 const POINT_VS = `
 attribute vec3 aPos;
@@ -70,7 +70,7 @@ export function compile(gl, vs, fs) {
   return p;
 }
 
-// Column-major 4x4 helpers.
+// 4 × 4 matrices in column order.
 export function perspective(fovy, aspect, near, far) {
   const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
   return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0];

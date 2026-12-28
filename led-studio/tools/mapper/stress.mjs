@@ -1,10 +1,11 @@
 // Where the film reader stops coping: one difficulty at a time, turned up until it fails.
 //
-//   node tools/mapper/stress.mjs            every sweep, on a strip round a window and on a string up a tree
-//   node tools/mapper/stress.mjs shake      one sweep (shake, grain, far, glare, mirror, speed, late, dim, bright, telly, fade, focus)
+// node tools/mapper/stress.mjs            Run all series for a window strip and a tree string.
+// node tools/mapper/stress.mjs shake      Run one series: shake, grain, far, glare, mirror, speed, late, dim, bright, telly, fade, or focus.
 //
-// Each line is three films with different luck. "ok" needs every film read, nine parts in ten found, the usual miss
-// under 2 pixels (of a 480-wide picture) and few parts badly out. The first setting of each sweep is an ordinary phone.
+// Each output line shows three recording seeds.
+// A pass needs all recordings decoded, at least 90% of parts found, and typical error below 2 px at 480 px width.
+// It also limits large errors. The first value in each series uses the standard phone profile.
 import { flashPlan, readFilm } from '../../studio/js/mapper.js';
 import { SCENES, dice, film, walkRound, standBefore, grade2d, PHONE } from './sim.mjs';
 

@@ -1,8 +1,8 @@
-// Questions and messages shown inside the page, in place of the browser's own pop-up boxes.
-//   ask(text)              a question with two buttons; resolves true or false. With { save }, a Save button too
-//   tell(text)             a message with one button
-//   askText(label, value)  a line of text to type; resolves the text, or null if it was cancelled
-// A text that opens with a question ("Leave this effect? It has changes...") has the question as its heading.
+// Display questions and messages in the page.
+// ask(text) returns true or false. The save option adds a Save button.
+// tell(text) displays a message with one button.
+// askText(label, value) returns the text or null if the user cancels.
+// If the first sentence is a question, use it as the heading.
 
 const VERBS = { Open: 'Open', Replace: 'Replace', Delete: 'Delete', Discard: 'Discard', Leave: 'Leave', Bring: 'Bring back', Restore: 'Restore', Carry: 'Carry on' };
 
@@ -14,7 +14,7 @@ function make(tag, props, ...kids) {
 
 function show(text, build) {
   return new Promise((resolve) => {
-    // The heading: a question the text opens with, or the one it closes with ("... will not come with it. Carry on?").
+    // Use the first or last question in the message as the heading.
     const cut = text.indexOf('? '), ends = cut < 0 && /[?:]$/.test(text), last = ends ? text.lastIndexOf('. ') : -1;
     const head = cut >= 0 ? text.slice(0, cut + 1) : last >= 0 ? text.slice(last + 2) : ends ? text : '';
     const rest = cut >= 0 ? text.slice(cut + 2) : last >= 0 ? text.slice(0, last + 1) : ends ? '' : text;
@@ -32,7 +32,7 @@ function show(text, build) {
     };
     const keys = build(box, done, head);
     const onKey = (e) => {
-      if (keys.busy) { return; }                    // it is saving, perhaps with a question of its own on screen
+      if (keys.busy) { return; }                    // A save can open a second dialog.
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); keys.no(); }
       else if (e.key === 'Enter') {
         e.stopPropagation();
