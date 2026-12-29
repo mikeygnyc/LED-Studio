@@ -1,5 +1,4 @@
 // Windows installation and launcher
-// The release ZIP contains LED-Studio-v1.392-BETA8-Windows-Setup.exe.
 // The installer finds Python, lets the user select a folder, copies the application, and starts it.
 // It copies itself to the installation folder as LED Studio.exe. Start menu shortcuts use that copy.
 // LED Studio.exe starts the server if necessary and opens Studio in the browser.
@@ -24,14 +23,14 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle(Core.Name + " " + Core.Beta)]
+[assembly: AssemblyTitle(Core.Name)]
 [assembly: AssemblyDescription("LED Studio and Remote: make light effects on a computer, play them from a phone")]
-[assembly: AssemblyProduct(Core.Name + " " + Core.Beta)]
+[assembly: AssemblyProduct(Core.Name)]
 [assembly: AssemblyCompany("LED Studio")]
 [assembly: AssemblyCopyright("LED Studio")]
 [assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion(Core.Version + ".0.0")]
-[assembly: AssemblyInformationalVersion(Core.Version + " " + Core.Beta)]
+[assembly: AssemblyFileVersion(Core.Version + ".0")]
+[assembly: AssemblyInformationalVersion(Core.Version)]
 
 class Options
 {
@@ -40,12 +39,10 @@ class Options
     public bool Clean = false;      // a clean install: the program's own files are taken away first; what the person made is kept
 }
 
-static class Core
+static partial class Core
 {
     public const string Name = "LED Studio";
-    public const string Version = "1.392";               // the same number as VERSION in led-studio/server.py
-    public const string Beta = "BETA8";           // the same as BETA in led-studio/server.py
-    public static string Shown { get { return Version + (Beta.Length > 0 ? " " + Beta : ""); } }
+    public static string Shown { get { return Version; } }
     public const string InstalledExe = "LED Studio.exe";
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\LED Studio";
@@ -591,36 +588,39 @@ static class Core
         foreach (string name in new[] { "python-path.txt", "server.log", "server.log.old", "server.pid", "server.stop", "setup-log.txt" }) { yield return name; }
     }
 
-    // Read the installed version from server.py. Return null if the version is unknown.
+    // Older installations store their version in server.py.
     public static string InstalledVersion(string dir)
     {
         try
         {
+            if (!File.Exists(Path.Combine(dir, "server.py"))) { return null; }
+            string metadata = Path.Combine(dir, "release.txt");
+            if (File.Exists(metadata))
+            {
+                Match release = Regex.Match(File.ReadAllText(metadata).Trim(), @"\Av([0-9]+\.[0-9]+(?:\.[0-9]+)?)\z");
+                if (!release.Success) { return null; }
+                return release.Groups[1].Value;
+            }
             string source = File.ReadAllText(Path.Combine(dir, "server.py"));
             Match version = Regex.Match(source, "(?m)^VERSION = \"([0-9.]+)\"");
-            if (!version.Success) { return null; }
-            Match beta = Regex.Match(source, "(?m)^BETA = \"(BETA[0-9]+)\"");
-            return version.Groups[1].Value + (beta.Success ? " " + beta.Groups[1].Value : "");
+            return version.Success ? version.Groups[1].Value : null;
         }
         catch { return null; }
     }
 
-    // Switching between stable and beta at the same version is an in-place update.
-    // Compare beta numbers only when both copies are betas of that version.
     public static string InstallAction(string installed)
     {
-        if (installed == null || installed == Shown) { return "Reinstall"; }
-        string[] parts = installed.Split(new[] { " BETA" }, StringSplitOptions.None);
         System.Version previous;
-        if (!System.Version.TryParse(parts[0], out previous)) { return "Reinstall"; }
-        int order = new System.Version(Version).CompareTo(previous);
-        int currentBeta, oldBeta;
-        if (order == 0 && Beta.Length > 0 && parts.Length == 2 &&
-            Int32.TryParse(Beta.Substring(4), out currentBeta) && Int32.TryParse(parts[1], out oldBeta))
+        if (!System.Version.TryParse(installed, out previous)) { return "Reinstall"; }
+        if (previous.Build < 0)
         {
-            order = currentBeta.CompareTo(oldBeta);
+            // The releases after 1.39 appended the patch number to the minor version.
+            if (previous.Major == 1 && previous.Minor == 391) { previous = new System.Version(1, 39, 1); }
+            else if (previous.Major == 1 && previous.Minor == 392) { previous = new System.Version(1, 39, 2); }
+            else { previous = new System.Version(previous.Major, previous.Minor, 0); }
         }
-        return order < 0 ? "Go back" : "Update";
+        int order = new System.Version(Version).CompareTo(previous);
+        return order < 0 ? "Go back" : order > 0 ? "Update" : "Reinstall";
     }
 
     static int RemoveFile(string dir, string name)
@@ -1054,7 +1054,7 @@ class Wizard : Form
         next.Text = which == Choices ? (existing == null ? "Install" : options.Clean ? "Clean install" : action) : which == Done ? "Finish" : "Next >";
         if (which == Welcome)
         {
-            title.Text = existing == null ? "Welcome to LED Studio " + Core.Beta : action == "Update" ? "Update LED Studio" : action == "Go back" ? "An older version of LED Studio" : "LED Studio is already installed";
+            title.Text = existing == null ? "Welcome to LED Studio" : action == "Update" ? "Update LED Studio" : action == "Go back" ? "An older version of LED Studio" : "LED Studio is already installed";
             subtitle.Text = "Make light effects on this PC, play them from a phone.";
             if (existing != null)
             {

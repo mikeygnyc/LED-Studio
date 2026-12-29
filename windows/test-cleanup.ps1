@@ -1,5 +1,7 @@
 # Test updates and file ownership without the installer interface or Windows service. Omit registry access and delayed executable removal.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'release.ps1')
+$release = Read-Release (Join-Path (Split-Path $PSScriptRoot -Parent) 'led-studio\release.txt')
 $base = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $name = 'led-studio-fixture-' + [Guid]::NewGuid().ToString('N')
 $temp = Join-Path $base $name
@@ -7,7 +9,7 @@ $temp = Join-Path $base $name
 try {
   Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
   $package = Join-Path $temp 'payload.zip'
-  $program = @('server.py', 'engine.py', 'wiring.py', 'secure.py', 'mapview.js', 'runtime/Test.js', 'studio/js/test.js', 'studio/models/test.glb')
+  $program = @('server.py', 'release.txt', 'engine.py', 'wiring.py', 'secure.py', 'mapview.js', 'runtime/Test.js', 'studio/js/test.js', 'studio/models/test.glb')
   $data = @('studio/my-effects/Preset.js', 'studio/my-effects/Edited.js', 'config.json', 'scenes/a/remote-state.json', 'library/ABCD1234.bin', 'secure/key.pem')
   $data += @('studio/my-effects/.deleted', 'scenes.json', 'server-settings.json', 'playlists.json', 'layout.json', 'scenes/a/layout.json', 'scene-builder.json')
   $data += @('previews/shape.mark', 'previews/ABCD1234.json.0123456789abcdef.old', 'library/ABCD1234.bin.0123456789abcdef.old')
@@ -21,10 +23,12 @@ try {
   try {
     foreach ($item in ($program + @('studio/my-effects/Preset.js', 'studio/my-effects/fixture.js', 'studio/my-effects/New.js'))) { [void]$zip.CreateEntry($item) }
   } finally { $zip.Dispose() }
+  $releaseSource = Join-Path $temp 'release.cs'
+  Write-ReleaseSource $release $releaseSource
   $dll = Join-Path $temp 'fixture.dll'
   $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
   if (!(Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
-  & $csc /nologo /target:library "/out:$dll" "/resource:$package,payload.zip" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.ServiceProcess.dll (Join-Path $PSScriptRoot 'setup\Setup.cs')
+  & $csc /nologo /target:library "/out:$dll" "/resource:$package,payload.zip" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.ServiceProcess.dll (Join-Path $PSScriptRoot 'setup\Setup.cs') $releaseSource
   if ($LASTEXITCODE) { throw 'Could not compile the setup library.' }
   $core = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($dll)).GetType('Core')
   [string]$dir = Join-Path $temp 'pretend install'
@@ -76,30 +80,37 @@ try {
   [IO.File]::WriteAllText((Join-Path $dir '.led-studio-install'), 'LED Studio')
   if ($check.Invoke($null, @($dir)) -ne $dir) { throw 'Cannot reinstall after keeping data.' }
 
-  # Stable and beta builds can have the same base version. Use the same version check as the installer.
+  # Compare numeric versions for both current and legacy installations.
   $version = $core.GetField('Version').GetValue($null)
-  $beta = $core.GetField('Beta').GetValue($null)
   $versions = @(
     @{ number = '1.0'; tag = 'BETA20'; action = 'Update' }
     @{ number = '999.0'; tag = ''; action = 'Go back' }
-    @{ number = $version; tag = $beta; action = 'Reinstall' }
+    @{ number = '1.39'; tag = ''; action = 'Update' }
+    @{ number = '1.391'; tag = ''; action = 'Update' }
+    @{ number = '1.392'; tag = 'BETA8'; action = $(if ([version]$version -eq [version]'1.39.2') { 'Reinstall' } else { 'Update' }) }
+    @{ number = $version; tag = ''; action = 'Reinstall' }
   )
-  if ($beta) {
-    $number = [int]$beta.Substring(4)
-    $versions += @(
-      @{ number = $version; tag = ''; action = 'Update' }
-      @{ number = $version; tag = "BETA$($number - 1)"; action = 'Update' }
-      @{ number = $version; tag = "BETA$($number + 10)"; action = 'Go back' }
-    )
-  }
+  $metadata = Join-Path $dir 'release.txt'
+  Remove-Item -LiteralPath $metadata
   foreach ($case in $versions) {
     $server = 'VERSION = "' + $case.number + '"' + [Environment]::NewLine + 'BETA = "' + $case.tag + '"'
     [IO.File]::WriteAllText((Join-Path $dir 'server.py'), $server)
     $installed = $core.GetMethod('InstalledVersion').Invoke($null, @($dir))
+    $expected = $case.number
     $action = $core.GetMethod('InstallAction').Invoke($null, @($installed))
-    if ($installed -cne "$($case.number) $($case.tag)".Trim() -or $action -cne $case.action) {
-      throw "Wrong update choice for $server (saw $installed and $action)."
+    if ($installed -cne $expected -or $action -cne $case.action) {
+      throw "Wrong update choice for legacy version $expected (saw $installed and $action)."
     }
+
+    $tag = "v$($case.number)"
+    [IO.File]::WriteAllText((Join-Path $dir 'server.py'), '# No version constants')
+    [IO.File]::WriteAllText($metadata, $tag)
+    $installed = $core.GetMethod('InstalledVersion').Invoke($null, @($dir))
+    $action = $core.GetMethod('InstallAction').Invoke($null, @($installed))
+    if ($installed -cne $expected -or $action -cne $case.action) {
+      throw "Wrong update choice for $tag (saw $installed and $action)."
+    }
+    Remove-Item -LiteralPath $metadata
   }
 
   # The .deleted file lists fixture. Check that the update omits this preset and keeps the edited preset.

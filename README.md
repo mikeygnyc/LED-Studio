@@ -75,7 +75,7 @@ Install LED Studio on a computer, home server, or Raspberry Pi. Connect the comp
    - **Apple container.** On a Mac with Apple silicon, use `ghcr.io/kloozek09/led-studio:v1.392-BETA8-apple`. See the [Apple container guide](INSTALL-APPLE-CONTAINER.md). Report any faults with the Apple builds.
 2. Open LED Studio. Follow the instructions in the Setup Wizard. The wizard shows the steps for the manufacturer app. It finds the controllers and reads their maps if they are available.
 
-To update LED Studio, follow the update procedure in the guide for your platform. Refresh all open Studio and Remote tabs. Studio shows **v1.392 BETA8** at the bottom left. The Remote shows the version next to the power button.
+To update LED Studio, follow the update procedure in the guide for your platform. Refresh all open Studio and Remote tabs. Studio shows the installed version at the bottom left. The Remote shows the version next to the power button.
 
 ### Run from source
 

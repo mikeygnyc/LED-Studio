@@ -921,9 +921,11 @@ def change_scenes(body):
 # The log uses up to three files of one megabyte each in <data>/logs/.
 # Download the problem report from Advanced. Request records omit body data and PINs.
 
-VERSION = "1.392"                # Application version. Use the same value in windows/setup/Setup.cs.
-BETA = "BETA8"            # Empty for a final release.
-VERSION_SHOWN = VERSION + (" " + BETA if BETA else "")
+with open(os.path.join(HERE, "release.txt"), encoding="utf-8") as release_file:
+    release = re.fullmatch(r"v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))", release_file.read().strip())
+if release is None:
+    raise ValueError("Invalid release tag in release.txt")
+VERSION_SHOWN = release.group(1)
 LOG_DIR = os.path.join(os.path.abspath(MAIN_DATA), "logs")
 LOG_FILE = os.path.join(LOG_DIR, "led-studio.log")
 LOG_LIMIT = 1024 * 1024
