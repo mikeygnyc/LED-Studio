@@ -28,10 +28,17 @@ def offer_effects():
             offered = {line.strip() for line in f if line.strip()}
     except OSError:
         offered = set()
+        manifest_exists = False
+    else:
+        manifest_exists = True
+    pending = [
+        name for name in sorted(os.listdir(BUNDLED))
+        if name.endswith(".js") and name not in offered
+    ]
+    if manifest_exists and not pending:
+        return 0
     added = 0
-    for name in sorted(os.listdir(BUNDLED)):
-        if not name.endswith(".js") or name in offered:
-            continue
+    for name in pending:
         if not os.path.exists(os.path.join(MINE, name)):
             shutil.copyfile(os.path.join(BUNDLED, name), os.path.join(MINE, name))
             added += 1

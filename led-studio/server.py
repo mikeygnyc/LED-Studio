@@ -2366,6 +2366,8 @@ def bulk_snapshot(output, filters, keys=None):
         bulk_scan(types, keep)
         if keys is not None and len(objects) != len(keys):
             raise ValueError("Some selected objects changed. Reopen the dialog to refresh the list.")
+        log("Bulk export staged %d objects and %d attachments. Compressing ZIP." %
+            (len(objects), sum(len(files) for _, files in objects)))
         bulk_transfer.write_archive(output, objects)
 
 
@@ -2656,8 +2658,12 @@ def bulk_import_plan(archive):
             bits = bytes.fromhex(selection["objects"])
             bulk_check(len(bits) == (len(objects) + 7) // 8, "import selection")
             objects = [item for index, item in enumerate(objects) if bits[index // 8] & (1 << (index % 8))]
-        return bulk_install_plan(archive, objects, selection["actions"])
-    return bulk_install_plan(archive, bulk_transfer.read_archive(archive, selection))
+        actions = selection["actions"]
+    else:
+        objects = bulk_transfer.read_archive(archive, selection)
+        actions = None
+    log("Bulk import validated the ZIP manifest. Planning changes for %d selected objects." % len(objects))
+    return bulk_install_plan(archive, objects, actions)
 
 
 def bulk_failure(message):
@@ -2672,24 +2678,30 @@ def bulk_apply_pending():
     """Apply the queued archive after claiming the server ports, before loading scene engines."""
     if not os.path.isfile(BULK_PENDING):
         return False
+    began = time.monotonic()
+    log("Bulk import found a queued ZIP at startup. Building the installation plan.")
     try:
         with zipfile.ZipFile(BULK_PENDING) as archive:
             changes, result = bulk_import_plan(archive)
             status = bulk_result(dict(result, state="applied"))
             changes[BULK_STATUS] = bulk_transfer.encode(status)
+            log("Bulk import staging %d file changes for %d objects (%d skipped)." %
+                (len(changes), result["objects"], result["skipped"]))
             bulk_transfer.install(archive, changes)
-    except OSError:
+    except OSError as err:
+        log("Bulk import filesystem error (%s): %s" % (type(err).__name__, one_line(err)))
         bulk_failure("Bulk import could not be installed. Check disk space and permissions.")
         return False
     except BULK_ERRORS as err:
-        log("Bulk import could not be applied: " + one_line(str(err)))
+        log("Bulk import could not be applied (%s): %s" % (type(err).__name__, one_line(err)))
         bulk_failure("Bulk import could not be applied. Check the archive and the destination scenes.")
         return False
     try:
         os.remove(BULK_PENDING)
     except OSError:
         bulk_failure("The import was applied, but LED Studio could not remove the queued archive. Check data folder permissions.")
-    log("Bulk import applied: %d object(s)" % result["objects"])
+    log("Bulk import applied %d objects (%d skipped) in %.2f seconds." %
+        (result["objects"], result["skipped"], time.monotonic() - began))
     return True
 
 
@@ -2745,6 +2757,12 @@ class Front(BaseHTTPRequestHandler):
         return scene_named(self.headers.get("X-Scene")) or scene_named(self._cookie("led_studio_scene" if studio else "led_scene")) or SCENES[0]
 
     def _bulk_download(self, filters, keys=None):
+        began = time.monotonic()
+        if keys is None:
+            log("Bulk export scanning object types %s (name filter %s)." %
+                (", ".join(filters[0] or bulk_transfer.TYPES), "active" if filters[1] else "inactive"))
+        else:
+            log("Bulk export scanning for %d selected objects." % len(keys))
         with tempfile.TemporaryFile(dir=MAIN_DATA) as output:
             bulk_snapshot(output, filters, keys)
             size = output.tell()
@@ -2755,13 +2773,24 @@ class Front(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(size))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            shutil.copyfileobj(output, self.wfile)
+            log("Bulk export sending %d ZIP bytes." % size)
+            try:
+                shutil.copyfileobj(output, self.wfile)
+            except (ConnectionError, TimeoutError):
+                log("Bulk export download connection ended before the ZIP was sent.")
+                raise
+            log("Bulk export sent %d ZIP bytes in %.2f seconds including ZIP creation." %
+                (size, time.monotonic() - began))
 
     def _bulk_upload(self, path):
         length = int(self.headers.get("Content-Length") or 0)
         if not 0 < length <= bulk_transfer.MAX_ZIP:
             self._send(413, {"error": "Choose a ZIP archive up to 1 GiB."})
             return False
+        total = length
+        began = time.monotonic()
+        next_report = began + 5
+        log("Bulk import receiving %d ZIP bytes." % total)
         with open(path, "wb") as output:
             while length:
                 data = self.rfile.read(min(length, 1024 * 1024))
@@ -2769,9 +2798,16 @@ class Front(BaseHTTPRequestHandler):
                     raise ValueError("The archive upload ended early.")
                 output.write(data)
                 length -= len(data)
+                now = time.monotonic()
+                if length and now >= next_report:
+                    log("Bulk import received %d of %d ZIP bytes." % (total - length, total))
+                    next_report = now + 5
+        log("Bulk import received %d ZIP bytes in %.2f seconds." % (total, time.monotonic() - began))
         return True
 
     def _bulk_queue(self, path, selection):
+        began = time.monotonic()
+        log("Bulk import validating the selection and checking destination data.")
         with zipfile.ZipFile(path, "a") as archive:
             archive.comment = bulk_transfer.encode(selection)
             with SETUP_LOCK, LOCK:
@@ -2779,14 +2815,18 @@ class Front(BaseHTTPRequestHandler):
                 config = json.loads(changes[MAIN_CONFIG]) if MAIN_CONFIG in changes else None
                 stored = json.loads(changes[SETTINGS]) if SETTINGS in changes else None
                 _, studio = saved_ports(config, stored)
-            for content in changes.values():
-                if isinstance(content, zipfile.ZipInfo):
-                    with archive.open(content) as stream:
-                        while stream.read(1024 * 1024):
-                            pass                # Verify assets before queuing them.
+            assets = [content for content in changes.values() if isinstance(content, zipfile.ZipInfo)]
+            log("Bulk import planned %d file changes. Verifying %d attachments (%d uncompressed bytes)." %
+                (len(changes), len(assets), sum(asset.file_size for asset in assets)))
+            for asset in assets:
+                with archive.open(asset) as stream:
+                    while stream.read(1024 * 1024):
+                        pass
         status = bulk_result(dict(result, state="queued", studio=studio))
         write_json(BULK_STATUS, status)
         os.replace(path, BULK_PENDING)
+        log("Bulk import queued %d objects (%d skipped) in %.2f seconds. Waiting for restart." %
+            (result["objects"], result["skipped"], time.monotonic() - began))
         return dict(status, pending=True)
 
     def _bulk_transfer(self):
@@ -2828,6 +2868,7 @@ class Front(BaseHTTPRequestHandler):
                         return
                     Path(BULK_PENDING).unlink(missing_ok=True)
                     Path(BULK_STATUS).unlink(missing_ok=True)
+                    log("Bulk import queue cleared.")
                 self._send(200, {})
                 return
             if self.command != "POST":
@@ -2840,6 +2881,7 @@ class Front(BaseHTTPRequestHandler):
                         return
                     self._send(202, read_dict(BULK_STATUS))
                     BULK_RESTART.set()
+                    log("Bulk import restart requested.")
                 return
             if "apply" in query:
                 body = self._json(1024 * 1024) or {}
@@ -2883,16 +2925,20 @@ class Front(BaseHTTPRequestHandler):
                         self._send(409, {"error": "An import is already queued. Restart to apply it or cancel it first."})
                         return
                     if "inspect" in query:
+                        log("Bulk import inspecting the uploaded ZIP manifest.")
                         with zipfile.ZipFile(upload) as archive:
                             rows = bulk_transfer.read_archive(archive, ([], ""))
                         if not rows:
                             raise ValueError("The ZIP contains no objects.")
                         os.replace(upload, BULK_DRAFT)
                         BULK_DRAFT_TOKEN = secrets.token_urlsafe(24)
+                        log("Bulk import found %d objects. Waiting for the import selection." % len(rows))
                         self._send(200, {"token": BULK_DRAFT_TOKEN, "objects": bulk_inventory([row for row, _ in rows])})
                     else:
                         self._send(202, self._bulk_queue(upload, bulk_filters(query)))
         except BULK_ERRORS as err:
+            operation = "export" if "download" in query else "import"
+            log("Bulk %s failed (%s): %s" % (operation, type(err).__name__, one_line(err)))
             message = str(err) if type(err) is ValueError else ""
             self._send(400, {"error": message or "The bulk archive is incomplete or invalid."})
 
