@@ -14,6 +14,8 @@ led-studio/playlists.json
 led-studio/scene-builder.json
 led-studio/server.pid
 led-studio/server.stop
+led-studio/bulk-import*.zip
+led-studio/bulk-import-result.json
 led-studio/server.log
 led-studio/server.log.old
 led-studio/logs/

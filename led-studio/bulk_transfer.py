@@ -26,6 +26,10 @@ def matches(row, filters):
     return (not types or row["type"] in types) and name in row["name"].casefold()
 
 
+def object_key(row):
+    return encode([row["type"], row.get("scene"), row.get("id", row["name"])]).decode()
+
+
 def write_archive(output, objects):
     rows = []
     total = 0
@@ -65,6 +69,7 @@ def read_archive(archive, filters):
     for index, row in enumerate(rows):
         if (not isinstance(row, dict) or row.get("type") not in TYPES
                 or not isinstance(row.get("name"), str) or not 0 < len(row["name"]) <= 160
+                or any(key in row and not isinstance(row[key], str) for key in ("id", "scene"))
                 or not isinstance(row.get("parts"), list)):
             raise ValueError("The bulk archive has an invalid object.")
         files = {}

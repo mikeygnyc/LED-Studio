@@ -159,6 +159,65 @@ class BulkTransfer(unittest.TestCase):
         self.assertEqual(self.request(port, "POST", data=data.getvalue())[0], 400)
         self.assertEqual(self.request(port)[1], {})
 
+    def test_inventory_exports_only_the_chosen_object_identities(self):
+        source, _, effects = self.installation("source", [("main", "Porch"), ("garden", "Garden")])
+        name = "Snow"
+        (effects / (name + ".js")).write_text("// Snow")
+        for scene in source.SCENES:
+            engine = scene["engine"]
+            uid = engine.design_id(name)
+            base = Path(engine.LIBRARY) / uid
+            base.with_suffix(".json").write_text(json.dumps({"id": uid, "name": name, "frames": 1, "fps": 12}))
+            base.with_suffix(".bin").write_bytes(b"RGB")
+        port = self.serve(source)
+        status, inventory = self.request(port, query="?inventory=1")
+        self.assertEqual(status, 200, inventory)
+        snow = [row for row in inventory["objects"] if row["name"] == name]
+        self.assertCountEqual([row["detail"] for row in snow], ["My effects script", "Porch", "Garden"])
+        key = next(row["key"] for row in snow if row.get("scene") == "garden")
+        status, data = self.request(port, "POST", "?download=1", json.dumps({"objects": [key]}))
+        self.assertEqual(status, 200, data)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            rows = json.loads(archive.read("manifest.json"))["objects"]
+            self.assertEqual([(row["scene"], row["name"]) for row in rows], [("garden", name)])
+        self.assertEqual(self.request(port, "POST", "?download=1", '{"objects":[]}')[0], 400)
+
+    def test_inspect_then_overwrite_merge_and_skip_in_one_import(self):
+        source, _, effects = self.installation("source", [("main", "Imported")])
+        target, _, target_effects = self.installation("target", [("main", "Kept")])
+        (effects / "Snow.js").write_text("// imported")
+        (effects / "Rain.js").write_text("// unselected")
+        (target_effects / "Snow.js").write_text("// old")
+        (target_effects / "Local.js").write_text("// local")
+        source.write_json(source.BUILDER, {"saved": {"Common": {"objects": {}}, "New": {"objects": {}}}})
+        target.write_json(target.BUILDER, {"saved": {"Common": {"old": True}, "Local": {}}})
+        status, data = self.request(self.serve(source), query="?download=1&type=effect&type=scene&type=arrangement")
+        self.assertEqual(status, 200, data)
+        port = self.serve(target)
+        status, info = self.request(port, "POST", "?inspect=1", data)
+        self.assertEqual(status, 200, info)
+        self.assertCountEqual([row["name"] for row in info["objects"]], ["Common", "New", "Snow", "Rain", "Imported"])
+        indexes = [row["index"] for row in info["objects"] if row["name"] != "Rain"]
+        self.assertEqual(self.request(port)[1], {})
+        status, queued = self.request(port, "POST", "?apply=1", json.dumps({
+            "token": info["token"], "actions": {"effect": "overwrite", "scene": "skip", "arrangement": "merge"},
+            "objects": indexes,
+        }))
+        self.assertEqual(status, 202, queued)
+        self.assertEqual(queued["objects"], 3)
+        self.assertTrue((target_effects / "Local.js").exists())
+        self.assertEqual(self.request(port, "POST", "?restart=1")[0], 202)
+        self.assertTrue(target.BULK_RESTART.is_set())
+        self.assertEqual(self.request(port, "DELETE")[0], 409)
+        self.assertTrue(target.bulk_apply_pending())
+        self.assertEqual((target_effects / "Snow.js").read_text(), "// imported")
+        self.assertFalse((target_effects / "Local.js").exists())
+        self.assertFalse((target_effects / "Rain.js").exists())
+        self.assertEqual(target.read_dict(target.BUILDER)["saved"], {
+            "Common": {"objects": {}}, "New": {"objects": {}}, "Local": {},
+        })
+        self.assertEqual(target.read_dict(target.REGISTRY)["scenes"], [{"id": "main", "name": "Kept"}])
+
     def test_install_rolls_back_when_a_later_file_cannot_be_replaced(self):
         front, root, _ = self.installation("target", [("main", "Porch")])
         first, second = root / "first.json", root / "second.json"

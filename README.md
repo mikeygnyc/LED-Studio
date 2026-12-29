@@ -118,9 +118,9 @@ Open the Studio address on a computer on the same network. The installer shows t
 
 ### Bulk import and export
 
-Open **Advanced → Bulk import and export** in Studio. **Export ZIP** includes all objects by default. Use **Object types** and **Name contains** to narrow either operation. The name filter matches partial names regardless of case. For maps, Remote settings, and schedules, you can also search by the owning scene’s name.
+Open **Advanced → Open bulk transfer** in Studio. The **Export** tab starts with every object selected. Use the checkboxes to select whole types or expand a type to choose individual objects. Studio shows when it is creating the ZIP and reports the download size and progress.
 
-**Import ZIP** queues the matching objects. Restart LED Studio to apply them, then reopen Studio. The import merges by object identity, such as a scene or playlist ID. Include the owning scenes when moving maps, Remote settings, schedules, or published recordings to another installation. Exported settings cover the server, Remote, Scene Builder, and device setup. PINs, accepted-device sessions, Hue pairing keys, and browser-local preferences stay on the installation where they were set.
+On the **Import** tab, choose a Studio ZIP and select an action for each type in it. All archive objects start selected and you can expand a type to change the selection. **Overwrite** is the default and replaces the destination's data for that type with the selected objects. **Merge** keeps destination-only objects and updates matches by identity, such as scene or playlist ID. **Skip** leaves that type alone. Include the owning scenes when moving maps, Remote settings, schedules, or published recordings to another installation. Studio shows upload progress and validates the archive when you select **Queue import**. Then choose **Restart server and apply import** to load the new data. PINs, accepted-device sessions, Hue pairing keys, and browser-local preferences stay on the installation where they were set.
 
 ## Troubleshooting
 

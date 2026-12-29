@@ -494,29 +494,9 @@
 
           <div class="set-card">
             <h2>Bulk import and export</h2>
-            <p>Download a ZIP of your Studio objects or import one. Imports replace matching objects and keep the rest. Restart LED Studio to apply an import.</p>
-            <details id="bulk-types">
-              <summary>Object types · <span id="bulk-type-summary">All</span></summary>
-              <div class="bulk-types" role="group" aria-label="Object types">
-                <label><input type="checkbox" value="setting"> Settings</label>
-                <label><input type="checkbox" value="effect"> Effects</label>
-                <label><input type="checkbox" value="map"> Maps</label>
-                <label><input type="checkbox" value="scene"> Scenes and device setup</label>
-                <label><input type="checkbox" value="playlist"> Playlists</label>
-                <label><input type="checkbox" value="schedule"> Schedules</label>
-                <label><input type="checkbox" value="category"> Categories</label>
-                <label><input type="checkbox" value="arrangement"> Arrangements</label>
-              </div>
-            </details>
-            <label class="set-label" for="bulk-name">Name contains</label>
-            <div class="set-row"><input id="bulk-name" maxlength="120" placeholder="Any name" type="search"></div>
-            <input id="bulk-file" type="file" accept=".zip,application/zip" hidden>
-            <div class="set-row addr">
-              <a id="bulk-export" href="api/bulk-transfer?download=1" download>Export ZIP</a>
-              <button id="bulk-import" type="button">Import ZIP</button>
-              <button id="bulk-cancel" type="button" hidden>Cancel queued import</button>
+            <div class="set-row">
+              <button type="button" id="bulk-open">Open bulk transfer</button>
             </div>
-            <p class="note" id="bulk-note" role="status"></p>
           </div>
 
           <div class="set-card">
@@ -693,6 +673,40 @@
     </section>
   </div>
 </div>
+<dialog id="bulk-dialog" class="dialog-card" aria-labelledby="bulk-title">
+  <header class="bulk-header">
+    <h2 id="bulk-title">Bulk import and export</h2>
+    <button type="button" id="bulk-close" autofocus>Close</button>
+  </header>
+  <div class="bulk-tabs" role="group" aria-label="Transfer direction">
+    <button type="button" id="bulk-show-export" aria-controls="bulk-export-panel" aria-pressed="true" class="primary">Export</button>
+    <button type="button" id="bulk-show-import" aria-controls="bulk-import-panel" aria-pressed="false">Import</button>
+  </div>
+  <fieldset id="bulk-export-panel" class="bulk-panel" aria-label="Export">
+    <label class="bulk-check"><input id="bulk-all" type="checkbox" checked disabled> Select all objects</label>
+    <div id="bulk-types"></div>
+    <div class="bulk-buttons">
+      <button type="button" id="bulk-export" class="primary" disabled>Export ZIP</button>
+      <span id="bulk-count"></span>
+    </div>
+  </fieldset>
+  <fieldset id="bulk-import-panel" class="bulk-panel" aria-label="Import" hidden>
+    <label for="bulk-file">LED Studio ZIP archive</label>
+    <input id="bulk-file" type="file" accept=".zip,application/zip">
+    <div id="bulk-actions" hidden>
+      <p>Expand a type to choose individual objects. Overwrite replaces existing data for that type with the selected objects. Merge keeps existing objects and updates matches. Skip leaves that type alone.</p>
+      <div id="bulk-import-types"></div>
+      <div class="bulk-buttons"><button type="button" id="bulk-import" class="primary">Queue import</button></div>
+    </div>
+    <div id="bulk-pending" class="bulk-buttons" hidden>
+      <button type="button" id="bulk-restart" class="primary">Restart server and apply import</button>
+      <button type="button" id="bulk-cancel">Cancel queued import</button>
+    </div>
+  </fieldset>
+  <progress id="bulk-progress" aria-label="Transfer progress" hidden></progress>
+  <p id="bulk-note" role="status"></p>
+  <p id="bulk-new-port" hidden><a id="bulk-reopen">Open Studio on the imported port</a></p>
+</dialog>
 <script src="runtime/Projection.js"></script>
 <script src="runtime/Compose.js"></script>
 <script src="runtime/LEDPaint.js"></script>

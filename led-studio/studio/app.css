@@ -332,10 +332,29 @@ body.tool-effect #code-section, body.tool-effect #tree-section { display: none; 
 .pill { padding: 2px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: 12px; font-weight: 600; }
 .pill.on { background: var(--mint); color: var(--accent-ink); }
 #pin-new { letter-spacing: .3em; font-variant-numeric: tabular-nums; }
-#bulk-types { margin-top: 14px; }
-#bulk-types summary { cursor: pointer; font-weight: 600; }
-.bulk-types { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-top: 10px; }
-.bulk-types input { accent-color: var(--accent); }
+#bulk-dialog { position: fixed; inset: 0; margin: auto; width: min(620px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; color: var(--text); }
+#bulk-dialog::backdrop { background: var(--scrim); }
+#bulk-dialog [hidden] { display: none; }
+#bulk-dialog input { display: inline-block; height: auto; width: auto; margin: 0; letter-spacing: normal; accent-color: var(--accent); }
+#bulk-dialog button:disabled { opacity: .55; cursor: default; }
+.bulk-header, .bulk-tabs, .bulk-buttons, .bulk-type { display: flex; align-items: center; gap: 10px; }
+.bulk-header { justify-content: space-between; }
+.bulk-tabs, .bulk-buttons { margin-top: 14px; flex-wrap: wrap; }
+.bulk-panel { min-width: 0; border: 0; padding: 0; margin: 16px 0 0; }
+.bulk-panel > label[for="bulk-file"] { display: block; margin-bottom: 8px; }
+#bulk-file { max-width: 100%; }
+#bulk-types, #bulk-import-types { display: grid; gap: 6px; margin-top: 10px; }
+.bulk-type { align-items: start; padding: 8px 10px; background: var(--panel-2); border-radius: 10px; }
+.bulk-type > input { flex: none; align-self: start; transform: translateY(4px); }
+.bulk-type details { min-width: 0; flex: 1; }
+.bulk-type summary { cursor: pointer; font-weight: 600; }
+.bulk-check { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.bulk-check input { flex: none; }
+.bulk-objects { display: grid; gap: 7px; max-height: 220px; overflow: auto; margin: 8px 0 2px 1em; padding: 3px; }
+.bulk-detail, #bulk-count { color: var(--muted); }
+#bulk-progress { display: block; width: 100%; margin-top: 14px; accent-color: var(--accent); }
+#bulk-note:empty { display: none; }
+#bulk-dialog #bulk-note.bad { color: var(--bad); }
 .port-rows { display: grid; grid-template-columns: auto 130px; align-items: center; justify-content: start; gap: 10px 14px; margin-top: 14px; }
 .port-rows label { font-weight: 500; }
 .port-rows input { height: 36px; font-variant-numeric: tabular-nums; }

@@ -920,6 +920,7 @@ static class Keeper
                 {
                     ProcessStartInfo info = new ProcessStartInfo(python, "\"" + Path.Combine(dir, "server.py") + "\"");
                     info.WorkingDirectory = dir; info.UseShellExecute = false; info.CreateNoWindow = true;
+                    info.EnvironmentVariables["LED_STUDIO_SERVICE"] = "1";
                     Core.Log(dir, "Service: starting the server with " + python);
                     child = Process.Start(info);
                     child.WaitForExit();

@@ -2045,13 +2045,13 @@ def open_secure(remote):
     log("The mobile view is also on the secure port %d%s" % (port, " (a certificate was made for it: %s)" % ", ".join(named) if fresh else ""))
 
 
-def saved_ports():
+def saved_ports(config=None, stored=None):
     """Select ports from startup options, Advanced page settings, or config.json, in that order."""
     if FIXED_PORT is not None:
         return int(FIXED_PORT), int(FIXED_PORT)
-    base = read_dict(MAIN_CONFIG).get("port", DEFAULT_PORT)
+    base = (read_dict(MAIN_CONFIG) if config is None else config).get("port", DEFAULT_PORT)
     base = base if valid_port(base) else DEFAULT_PORT
-    chosen = settings().get("ports")
+    chosen = (settings() if stored is None else stored).get("ports")
     chosen = chosen if isinstance(chosen, dict) else {}
     remote = chosen["remote"] if valid_port(chosen.get("remote")) else base
     studio = chosen["studio"] if valid_port(chosen.get("studio")) else remote
@@ -2207,8 +2207,12 @@ def change_ports(body):
 
 # Bulk transfers use a separate archive from the single-scene Remote backup.
 BULK_PENDING = os.path.join(MAIN_DATA, "bulk-import.zip")
+BULK_DRAFT = os.path.join(MAIN_DATA, "bulk-import-draft.zip")
 BULK_STATUS = os.path.join(MAIN_DATA, "bulk-import-result.json")
 BULK_LOCK = threading.Lock()
+BULK_DRAFT_TOKEN = None
+BULK_RESTART = threading.Event()
+BULK_ACTIONS = ("overwrite", "merge", "skip")
 BULK_EFFECT = re.compile(r"[A-Za-z0-9 _\-()']{1,60}")
 BULK_DESIGN = re.compile(r"[0-9A-Fa-f-]{8,40}")
 BULK_MAPS = {"active": "Active map", "original": "Original map",
@@ -2309,36 +2313,57 @@ def bulk_scene_objects(scene, types):
         yield bulk_row("effect", meta["name"], meta, id=path.stem, scene=sid), files
 
 
-def bulk_snapshot(output, filters):
+def bulk_scan(types, visit):
+    with SETUP_LOCK, EFFECTS_LOCK:
+        with LOCK:
+            for row, files in bulk_objects(types):
+                visit(row, files)
+        for scene in SCENES:
+            engine = scene["engine"]
+            with engine.MAPS_LOCK, engine.DESIGN_LOCK, engine.ACTION, engine.SHAPE_LOCK, engine.MEMORY_LOCK:
+                for row, files in bulk_scene_objects(scene, types):
+                    visit(row, files)
+
+
+def bulk_inventory(rows):
+    titles = {row["scene"]: row["name"] for row in rows if row["type"] == "scene" and "scene" in row}
+    items = []
+    for index, row in enumerate(rows):
+        item = dict(bulk_fields(row, ("type", "name", "scene")), key=bulk_transfer.object_key(row), index=index)
+        if row["type"] == "effect":
+            sid = row.get("scene")
+            item["detail"] = titles.get(sid, sid) if sid else "My effects script"
+        items.append(item)
+    return items
+
+
+def bulk_snapshot(output, filters, keys=None):
     types = set(filters[0] or bulk_transfer.TYPES)
+    if keys is not None:
+        types = {json.loads(key)[0] for key in keys}
     with tempfile.TemporaryDirectory(dir=MAIN_DATA) as folder:
         objects = []
 
-        def keep(rows):
-            for row, files in rows:
-                if not bulk_transfer.matches(row, filters):
-                    continue
-                staged = {}
-                for role, source in files.items():
-                    dest = os.path.join(folder, "%d-%s" % (len(objects), role))
-                    if role == "frames":
-                        try:                      # Published recordings are atomically replaced.
-                            os.link(source, dest)
-                            staged[role] = dest
-                            continue
-                        except OSError:
-                            pass
-                    shutil.copyfile(source, dest)
-                    staged[role] = dest
-                objects.append((row, staged))
+        def keep(row, files):
+            if not bulk_transfer.matches(row, filters) or keys is not None and bulk_transfer.object_key(row) not in keys:
+                return
+            staged = {}
+            for role, source in files.items():
+                dest = os.path.join(folder, "%d-%s" % (len(objects), role))
+                if role == "frames":
+                    try:                      # Published recordings are atomically replaced.
+                        os.link(source, dest)
+                        staged[role] = dest
+                        continue
+                    except OSError:
+                        pass
+                shutil.copyfile(source, dest)
+                staged[role] = dest
+            objects.append((row, staged))
 
-        with SETUP_LOCK, EFFECTS_LOCK:
-            with LOCK:
-                keep(bulk_objects(types))
-            for scene in SCENES:
-                engine = scene["engine"]
-                with engine.MAPS_LOCK, engine.DESIGN_LOCK, engine.ACTION, engine.SHAPE_LOCK, engine.MEMORY_LOCK:
-                    keep(bulk_scene_objects(scene, types))
+        bulk_scan(types, keep)
+        if keys is not None and len(objects) != len(keys):
+            raise ValueError("Some selected objects changed. Reopen the dialog to refresh the list.")
         bulk_transfer.write_archive(output, objects)
 
 
@@ -2375,14 +2400,18 @@ def bulk_validate_map(value):
     bulk_check(offset == count, "map device count")
 
 
-def bulk_install_plan(archive, objects):
-    """Build one merge against the current data without changing any file."""
+def bulk_install_plan(archive, objects, actions=None):
+    """Plan the selected replacements and merges without changing any file."""
+    actions = actions or {}
+    objects = [(row, files) for row, files in objects if actions.get(row["type"]) != "skip"]
+    overwrite = {row["type"] for row, _ in objects if actions.get(row["type"]) == "overwrite"}
     registry = installed_data(REGISTRY)
     if registry is None:
         old = installed_data(os.path.join(MAIN_DATA, "remote-state.json")) or {}
         registry = {"scenes": [{"id": "main", "name": str(old.get("title") or "My lights").strip()[:40]}], "sync": {}}
-    scenes = {row["id"]: row for row in registry["scenes"]}
-    sync = registry.get("sync", {})
+    previous_scenes = {row["id"]: row for row in registry["scenes"]}
+    scenes = {} if "scene" in overwrite else previous_scenes.copy()
+    sync = {} if "scene" in overwrite else registry.get("sync", {})
     if isinstance(sync, list):
         sync = dict.fromkeys(sync, 1)
     updates, configs, touched, source_names = {}, {}, set(), set()
@@ -2434,6 +2463,37 @@ def bulk_install_plan(archive, objects):
     files_to_install = {}
     skipped = 0
     effects = os.path.join(HERE, "studio", "my-effects")
+    if "setting" in overwrite:
+        bulk_replace_fields(edit(SETTINGS, settings()), {}, BULK_SERVER_KEYS)
+        bulk_replace_fields(edit(BUILDER), {}, BULK_BUILDER_KEYS)
+    if "arrangement" in overwrite:
+        edit(BUILDER)["saved"] = {}
+    if "playlist" in overwrite:
+        edit(PLAYLISTS)["playlists"] = []
+    if "category" in overwrite:
+        edit(CATEGORIES).update(categories=[], effects={})
+    if "effect" in overwrite:
+        for path in Path(effects).glob("*.js"):
+            if BULK_EFFECT.fullmatch(path.stem):
+                files_to_install[str(path)] = None
+    for sid in {*previous_scenes, *scenes}:
+        _, layout, home = scene_files(sid, create=False)
+        memory = os.path.join(home, "remote-state.json")
+        if os.path.isfile(memory):
+            if "setting" in overwrite:
+                bulk_replace_fields(edit(memory), {}, BULK_REMOTE_KEYS)
+            if "schedule" in overwrite:
+                edit(memory).pop("schedule", None)
+        if "map" in overwrite:
+            for which in BULK_MAPS:
+                path = bulk_map_path(layout, which)
+                if os.path.isfile(path):
+                    files_to_install[path] = None
+        if "effect" in overwrite:
+            for path in (Path(home) / "library").glob("*.json"):
+                if BULK_DESIGN.fullmatch(path.stem):
+                    files_to_install[str(path)] = None
+                    files_to_install.update(dict.fromkeys(bulk_effect_files(home, path.stem).values()))
     for row, files in objects:
         kind, name, value, sid, identity = (
             row["type"], row["name"], row["data"], row.get("scene"), row.get("id"))
@@ -2443,7 +2503,7 @@ def bulk_install_plan(archive, objects):
         bulk_check(key not in touched and (kind == "effect" or not files), "duplicate object or attachment")
         touched.add(key)
         if sid is not None and sid not in scenes:
-            if kind == "effect":
+            if kind == "effect" and kind not in overwrite:
                 skipped += 1
                 continue
             raise ValueError('“%s” needs its scene. Include that scene in the archive and import selection.' % name)
@@ -2468,7 +2528,10 @@ def bulk_install_plan(archive, objects):
                 bulk_check(value.get("library") is None or isinstance(value["library"], str)
                            and BULK_DESIGN.fullmatch(value["library"]), "last Remote effect")
                 local = edit(memory, {"playing": False})
-                bulk_replace_fields(local, value, BULK_REMOTE_KEYS)
+                if actions.get(kind) == "merge":
+                    local.update(bulk_fields(value, BULK_REMOTE_KEYS))
+                else:
+                    bulk_replace_fields(local, value, BULK_REMOTE_KEYS)
             elif sid is None and identity == "server":
                 ports, hosts = value.get("ports"), value.get("hosts")
                 bulk_check(ports is None or isinstance(ports, dict) and all(valid_port(ports.get(k)) for k in ("remote", "studio")),
@@ -2481,7 +2544,11 @@ def bulk_install_plan(archive, objects):
                 bulk_check(isinstance(value.get("objects", {}), dict) and isinstance(value.get("bends", {}), dict)
                            and isinstance(value.get("out", []), list)
                            and all(isinstance(item, str) for item in value.get("out", [])), "Scene Builder settings")
-                bulk_replace_fields(edit(BUILDER), value, BULK_BUILDER_KEYS)
+                local = edit(BUILDER)
+                if actions.get(kind) == "merge":
+                    local.update(bulk_fields(value, BULK_BUILDER_KEYS))
+                else:
+                    bulk_replace_fields(local, value, BULK_BUILDER_KEYS)
             else:
                 bulk_check(False, "settings identifier")
         elif kind == "schedule":
@@ -2579,6 +2646,18 @@ def bulk_result(result):
     return result
 
 
+def bulk_import_plan(archive):
+    selection = json.loads(archive.comment)
+    if isinstance(selection, dict):
+        objects = bulk_transfer.read_archive(archive, ([], ""))
+        if "objects" in selection:
+            bits = bytes.fromhex(selection["objects"])
+            bulk_check(len(bits) == (len(objects) + 7) // 8, "import selection")
+            objects = [item for index, item in enumerate(objects) if bits[index // 8] & (1 << (index % 8))]
+        return bulk_install_plan(archive, objects, selection["actions"])
+    return bulk_install_plan(archive, bulk_transfer.read_archive(archive, selection))
+
+
 def bulk_failure(message):
     log(message)
     try:
@@ -2593,9 +2672,7 @@ def bulk_apply_pending():
         return False
     try:
         with zipfile.ZipFile(BULK_PENDING) as archive:
-            filters = json.loads(archive.comment)
-            objects = bulk_transfer.read_archive(archive, filters)
-            changes, result = bulk_install_plan(archive, objects)
+            changes, result = bulk_import_plan(archive)
             status = bulk_result(dict(result, state="applied"))
             changes[BULK_STATUS] = bulk_transfer.encode(status)
             bulk_transfer.install(archive, changes)
@@ -2665,35 +2742,88 @@ class Front(BaseHTTPRequestHandler):
         """
         return scene_named(self.headers.get("X-Scene")) or scene_named(self._cookie("led_studio_scene" if studio else "led_scene")) or SCENES[0]
 
+    def _bulk_download(self, filters, keys=None):
+        with tempfile.TemporaryFile(dir=MAIN_DATA) as output:
+            bulk_snapshot(output, filters, keys)
+            size = output.tell()
+            output.seek(0)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="led-studio-%s.zip"' % time.strftime("%Y-%m-%d"))
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            shutil.copyfileobj(output, self.wfile)
+
+    def _bulk_upload(self, path):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 < length <= bulk_transfer.MAX_ZIP:
+            self._send(413, {"error": "Choose a ZIP archive up to 1 GiB."})
+            return False
+        with open(path, "wb") as output:
+            while length:
+                data = self.rfile.read(min(length, 1024 * 1024))
+                if not data:
+                    raise ValueError("The archive upload ended early.")
+                output.write(data)
+                length -= len(data)
+        return True
+
+    def _bulk_queue(self, path, selection):
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.comment = bulk_transfer.encode(selection)
+            with SETUP_LOCK, LOCK:
+                changes, result = bulk_import_plan(archive)
+                config = json.loads(changes[MAIN_CONFIG]) if MAIN_CONFIG in changes else None
+                stored = json.loads(changes[SETTINGS]) if SETTINGS in changes else None
+                _, studio = saved_ports(config, stored)
+            for content in changes.values():
+                if isinstance(content, zipfile.ZipInfo):
+                    with archive.open(content) as stream:
+                        while stream.read(1024 * 1024):
+                            pass                # Verify assets before queuing them.
+        status = bulk_result(dict(result, state="queued", studio=studio))
+        write_json(BULK_STATUS, status)
+        os.replace(path, BULK_PENDING)
+        return dict(status, pending=True)
+
     def _bulk_transfer(self):
+        global BULK_DRAFT_TOKEN
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         try:
-            if self.command == "GET" and "download" in query:
-                with tempfile.TemporaryFile(dir=MAIN_DATA) as output:
-                    bulk_snapshot(output, bulk_filters(query))
-                    size = output.tell()
-                    output.seek(0)
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/zip")
-                    self.send_header("Content-Disposition", 'attachment; filename="led-studio-%s.zip"' % time.strftime("%Y-%m-%d"))
-                    self.send_header("Content-Length", str(size))
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    shutil.copyfileobj(output, self.wfile)
-                return
             if self.command == "GET":
-                result = read_dict(BULK_STATUS)
-                if os.path.isfile(BULK_PENDING):
-                    result["pending"] = True
-                elif result.get("state") == "queued":
-                    result = {}
-                self._send(200, result)
+                if "download" in query:
+                    self._bulk_download(bulk_filters(query))
+                elif "inventory" in query:
+                    rows = []
+                    bulk_scan(set(bulk_transfer.TYPES), lambda row, files: rows.append(
+                        bulk_fields(row, ("type", "name", "scene", "id"))))
+                    self._send(200, {"objects": bulk_inventory(rows)})
+                else:
+                    result = read_dict(BULK_STATUS)
+                    if os.path.isfile(BULK_PENDING):
+                        result.update(pending=True, restarting=BULK_RESTART.is_set())
+                    elif result.get("state") == "queued":
+                        result = {}
+                    self._send(200, result)
                 return
             if not self._own_page():
-                self._send(403, {"error": "Open LED Studio to manage bulk imports."})
+                self._send(403, {"error": "Open LED Studio to manage bulk transfers."})
+                return
+            if self.command == "POST" and "download" in query:
+                body = self._json(bulk_transfer.MAX_MANIFEST) or {}
+                keys = body.get("objects")
+                if (not isinstance(keys, list) or not 0 < len(keys) <= bulk_transfer.MAX_OBJECTS
+                        or not all(isinstance(key, str) and isinstance(parts := json.loads(key), list)
+                                   and len(parts) == 3 and parts[0] in bulk_transfer.TYPES for key in keys)):
+                    raise ValueError("Select at least one object to export.")
+                self._bulk_download(([], ""), set(keys))
                 return
             if self.command == "DELETE":
                 with BULK_LOCK:
+                    if BULK_RESTART.is_set():
+                        self._send(409, {"error": "LED Studio is restarting."})
+                        return
                     Path(BULK_PENDING).unlink(missing_ok=True)
                     Path(BULK_STATUS).unlink(missing_ok=True)
                 self._send(200, {})
@@ -2701,44 +2831,74 @@ class Front(BaseHTTPRequestHandler):
             if self.command != "POST":
                 self._send(405, {"error": "Unsupported bulk transfer request."})
                 return
-            filters = bulk_filters(query)
-            length = int(self.headers.get("Content-Length") or 0)
-            if not 0 < length <= bulk_transfer.MAX_ZIP:
-                self._send(413, {"error": "Choose a ZIP archive up to 1 GiB."})
+            if "restart" in query:
+                with BULK_LOCK:
+                    if not os.path.isfile(BULK_PENDING):
+                        self._send(409, {"error": "Queue an import before restarting."})
+                        return
+                    self._send(202, read_dict(BULK_STATUS))
+                    BULK_RESTART.set()
+                return
+            if "apply" in query:
+                body = self._json(1024 * 1024) or {}
+                actions = body.get("actions")
+                if (not isinstance(actions, dict) or not actions or not actions.keys() <= set(bulk_transfer.TYPES)
+                        or any(action not in BULK_ACTIONS for action in actions.values())):
+                    raise ValueError("Choose an import action for each object type.")
+                with BULK_LOCK:
+                    if os.path.exists(BULK_PENDING):
+                        self._send(409, {"error": "An import is already queued. Restart to apply it or cancel it first."})
+                        return
+                    if not BULK_DRAFT_TOKEN or body.get("token") != BULK_DRAFT_TOKEN:
+                        self._send(409, {"error": "This archive selection expired. Choose the ZIP again."})
+                        return
+                    with zipfile.ZipFile(BULK_DRAFT) as archive:
+                        rows = bulk_transfer.read_archive(archive, ([], ""))
+                    types = {row["type"] for row, _ in rows}
+                    if actions.keys() != types:
+                        raise ValueError("Choose an import action for each type in the ZIP.")
+                    selection = {"actions": actions}
+                    if "objects" in body:
+                        indexes = body["objects"]
+                        if (not isinstance(indexes, list) or len(indexes) > len(rows)
+                                or any(type(i) is not int or not 0 <= i < len(rows) for i in indexes)):
+                            raise ValueError("The import object selection is invalid.")
+                        # Keep even the largest selection below the ZIP comment size limit.
+                        bits = bytearray((len(rows) + 7) // 8)
+                        for index in indexes:
+                            bits[index // 8] |= 1 << (index % 8)
+                        selection["objects"] = bits.hex()
+                    status = self._bulk_queue(BULK_DRAFT, selection)
+                    BULK_DRAFT_TOKEN = None
+                    self._send(202, status)
                 return
             with tempfile.TemporaryDirectory(dir=MAIN_DATA) as folder:
                 upload = os.path.join(folder, "import.zip")
-                with open(upload, "wb") as output:
-                    while length:
-                        data = self.rfile.read(min(length, 1024 * 1024))
-                        if not data:
-                            raise ValueError("The archive upload ended early.")
-                        output.write(data)
-                        length -= len(data)
+                if not self._bulk_upload(upload):
+                    return
                 with BULK_LOCK:
                     if os.path.exists(BULK_PENDING):
-                        self._send(409, {"error": "A bulk import is already queued. Restart to apply it or cancel it first."})
+                        self._send(409, {"error": "An import is already queued. Restart to apply it or cancel it first."})
                         return
-                    with zipfile.ZipFile(upload, "a") as archive:
-                        objects = bulk_transfer.read_archive(archive, filters)
-                        with SETUP_LOCK, LOCK:
-                            changes, result = bulk_install_plan(archive, objects)
-                        for content in changes.values():
-                            if isinstance(content, zipfile.ZipInfo):
-                                with archive.open(content) as stream:
-                                    while stream.read(1024 * 1024):
-                                        pass            # Verify the selected assets before queuing them.
-                        archive.comment = bulk_transfer.encode(filters)
-                    status = bulk_result(dict(result, state="queued"))
-                    write_json(BULK_STATUS, status)
-                    os.replace(upload, BULK_PENDING)
-            self._send(202, dict(status, pending=True))
+                    if "inspect" in query:
+                        with zipfile.ZipFile(upload) as archive:
+                            rows = bulk_transfer.read_archive(archive, ([], ""))
+                        if not rows:
+                            raise ValueError("The ZIP contains no objects.")
+                        os.replace(upload, BULK_DRAFT)
+                        BULK_DRAFT_TOKEN = secrets.token_urlsafe(24)
+                        self._send(200, {"token": BULK_DRAFT_TOKEN, "objects": bulk_inventory([row for row, _ in rows])})
+                    else:
+                        self._send(202, self._bulk_queue(upload, bulk_filters(query)))
         except BULK_ERRORS as err:
             message = str(err) if type(err) is ValueError else ""
             self._send(400, {"error": message or "The bulk archive is incomplete or invalid."})
 
     def _route(self):
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        if BULK_RESTART.is_set() and path != "/studio/api/bulk-transfer":
+            self._send(503, {"error": "LED Studio is restarting."})
+            return
         if not SCENES:                                  # The first second of startup before scene loading.
             self._send(503, {"error": "Starting"})
             return
@@ -3141,6 +3301,10 @@ if __name__ == "__main__":
         print(problem.replace(" Nothing was changed.", "") + (" LED Studio is already running." if is_led_studio(remote) or is_led_studio(studio)
               else " Another program is using it. Close that program, or start LED Studio on another port:  server.py --port 8081"), flush=True)
         sys.exit(1)
+    try:
+        Path(BULK_DRAFT).unlink(missing_ok=True)
+    except OSError as err:
+        log("Could not remove the previous import draft: " + one_line(str(err)))
     if bulk_apply_pending():
         next_remote, next_studio = saved_ports()
         _, problem = listen([next_remote, next_studio])
@@ -3193,7 +3357,7 @@ if __name__ == "__main__":
             except (ValueError, OSError):
                 pass
     try:
-        while not leaving.wait(0.5):
+        while not leaving.wait(0.5) and not BULK_RESTART.is_set():
             if os.path.exists(stop_file):
                 break
     except KeyboardInterrupt:
@@ -3205,3 +3369,9 @@ if __name__ == "__main__":
             os.remove(path)
         except OSError:
             pass
+    if BULK_RESTART.is_set() and not leaving.is_set() and not os.environ.get("LED_STUDIO_SERVICE"):
+        try:
+            os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
+        except OSError as err:
+            log("Could not restart LED Studio: " + one_line(str(err)))
+            sys.exit(1)

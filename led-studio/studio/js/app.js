@@ -10,6 +10,7 @@ import { createSolids } from './solid.js';
 import { createShows } from './shows.js';
 import { qrSvg } from './qr.js';
 import { openExclusions } from './exclusions.js';
+import { bindBulkTransfer } from './bulk-transfer.js';
 
 const VIEW_KEY = 'led-studio-view';       // View settings saved between visits.
 try {
@@ -305,7 +306,7 @@ function showPage(page) {
     });
   }
   $('#page-advanced').hidden = page !== 'advanced';
-  if (page === 'advanced') { $('#port-note').textContent = ''; loadPorts(); loadLogging(); loadBulkTransfer(); }
+  if (page === 'advanced') { $('#port-note').textContent = ''; loadPorts(); loadLogging(); }
   $('#page-protect').hidden = page !== 'protect';
   if (page === 'protect') { loadProtect(); }
   if (page === 'mobile') { loadMobile(); }
@@ -1511,82 +1512,8 @@ function bindLogging() {
   $('#report-get').addEventListener('click', () => { location.href = 'api/report'; });
 }
 
-const BULK_URL = 'api/bulk-transfer';
-
-function showBulkTransfer(info) {
-  const note = $('#bulk-note');
-  $('#bulk-cancel').hidden = !info.pending;
-  $('#bulk-import').disabled = !!info.pending;
-  note.className = info.error ? 'note bad' : 'note';
-  const count = `${info.objects} object${info.objects === 1 ? '' : 's'}`;
-  const message = info.error || (info.state === 'queued' ? `${count} queued. Restart LED Studio to apply the import.`
-    : info.state === 'applied' ? `Imported ${count}.` : '');
-  note.textContent = [message, info.warning].filter(Boolean).join(' ');
-}
-
-async function bulkRequest(url, options) {
-  const response = await fetch(url, options);
-  const info = await response.json().catch(() => ({}));
-  if (!response.ok) { throw new Error(info.error || 'The bulk transfer request failed.'); }
-  return info;
-}
-
-async function loadBulkTransfer() {
-  try { showBulkTransfer(await bulkRequest(BULK_URL)); }
-  catch (err) { showBulkTransfer({ error: err.message }); }
-}
-
-function bindBulkTransfer() {
-  const download = $('#bulk-export'), file = $('#bulk-file'), upload = $('#bulk-import'), cancel = $('#bulk-cancel');
-  const types = Array.from(document.querySelectorAll('#bulk-types input'));
-  const selectedTypes = () => types.filter(input => input.checked);
-  $('#bulk-types').addEventListener('change', () => {
-    const count = selectedTypes().length;
-    $('#bulk-type-summary').textContent = !count || count === types.length ? 'All' : `${count} selected`;
-  });
-  function filters() {
-    const params = new URLSearchParams();
-    for (const input of selectedTypes()) { params.append('type', input.value); }
-    const name = $('#bulk-name').value.trim();
-    if (name) { params.set('name', name); }
-    return params;
-  }
-  download.addEventListener('click', () => {
-    const params = filters();
-    params.set('download', '1');
-    download.href = `${BULK_URL}?${params}`;
-  });
-  upload.addEventListener('click', () => file.click());
-  file.addEventListener('change', async () => {
-    const archive = file.files[0];
-    file.value = '';
-    if (!archive) { return; }
-    try {
-      const params = filters();
-      if (!await ask('Queue this bulk import? Matching objects will be replaced the next time LED Studio starts.', { yes: 'Queue import' })) { return; }
-      upload.disabled = true;
-      const note = $('#bulk-note');
-      note.className = 'note';
-      note.textContent = 'Uploading and checking the archive…';
-      showBulkTransfer(await bulkRequest(`${BULK_URL}?${params}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: archive
-      }));
-    } catch (err) {
-      await loadBulkTransfer();
-      await tell(err.message);
-    }
-  });
-  cancel.addEventListener('click', async () => {
-    cancel.disabled = true;
-    try { showBulkTransfer(await bulkRequest(BULK_URL, { method: 'DELETE' })); }
-    catch (err) { await tell(err.message); }
-    finally { cancel.disabled = false; }
-  });
-}
-
 function bindAdvanced() {
   bindLogging();
-  bindBulkTransfer();
   const remote = $('#port-remote'), studio = $('#port-studio'), same = $('#port-same');
   remote.addEventListener('input', () => { if (same.checked) { studio.value = remote.value; } });
   same.addEventListener('change', () => { studio.disabled = same.checked; if (same.checked) { studio.value = remote.value; } else { studio.focus(); } });
@@ -3088,13 +3015,22 @@ async function init() {
   applyShape();
   if (scenes.list.length) { refreshRates(scenes.list); }
   watchSceneBar();
+  const openBulk = bindBulkTransfer();
+  const bulkResult = new URLSearchParams(location.search).get('bulk') === 'import';
   showPage('effects');
-  if (state.none) { openSetup(setup, true); }             // nothing is set up: the wizard is offered first, and can be closed
+  if (state.none && !bulkResult) { openSetup(setup, true); }             // nothing is set up: the wizard is offered first, and can be closed
   // The 3D map editor asked for this scene: carry on in it.
   let reopen = '';
   try { reopen = sessionStorage.getItem('led-open-tool') || ''; sessionStorage.removeItem('led-open-tool'); } catch (err) { reopen = ''; }
   if (reopen) { await fetchScenes().catch(() => {}); const tool = TOOLS.find((x) => x.id === reopen); if (tool) { selectEffect(tool); } }
   else { await returnToScreen(); }
+  if (bulkResult) {
+    const page = new URL(location.href);
+    page.searchParams.delete('bulk');
+    history.replaceState(null, '', page);
+    showPage('advanced');
+    openBulk('import');
+  }
   requestAnimationFrame(tick);
 }
 
