@@ -94,7 +94,11 @@ class BulkTransfer(unittest.TestCase):
                                  "effects": ["Snow"], "ids": [uid]}]
         source.write_json(source.CATEGORIES, {"categories": ["Winter"], "effects": {"Snow": ["Winter"]}})
 
-        status, exported = self.request(self.serve(source), query="?download=1")
+        source_port = self.serve(source)
+        status, inventory = self.request(source_port, query="?inventory=1")
+        self.assertEqual(status, 200, inventory)
+        selection = json.dumps({"objects": [row["key"] for row in inventory["objects"]]})
+        status, exported = self.request(source_port, "POST", "?download=1", selection)
         self.assertEqual(status, 200)
         with zipfile.ZipFile(io.BytesIO(exported)) as archive:
             content = archive.read("manifest.json")

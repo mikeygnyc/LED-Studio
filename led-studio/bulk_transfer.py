@@ -33,7 +33,8 @@ def object_key(row):
 def write_archive(output, objects):
     rows = []
     total = 0
-    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+    # The download cannot start until the ZIP is complete. Favor compression speed for large exports.
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
         for row, files in objects:
             parts = []
             for role, path in files.items():

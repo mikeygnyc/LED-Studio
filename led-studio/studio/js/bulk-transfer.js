@@ -44,13 +44,29 @@ function transfer(query, body, contentType, progress) {
       xhr.upload.onload = () => progress('Reading the archive…');
     }
     xhr.onload = async () => {
-      if (xhr.status >= 200 && xhr.status < 300) { resolve(xhr.response); return; }
+      const contentType = xhr.getResponseHeader('Content-Type')?.split(';')[0].trim().toLowerCase();
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (downloading && (contentType !== 'application/zip' || !xhr.response?.size)) {
+          reject(new Error(`The server did not return a ZIP archive (HTTP ${xhr.status}).`));
+        } else {
+          resolve(xhr.response);
+        }
+        return;
+      }
       if (xhr.status === 401) { location.reload(); }
       let info = xhr.response;
-      if (downloading) {
-        try { info = JSON.parse(await info.text()); } catch { info = {}; }
+      if (downloading && info) {
+        try {
+          if (contentType === 'text/plain') {
+            info = { error: (await info.slice(0, 512).text()).trim() };
+          } else if (contentType === 'application/json') {
+            info = JSON.parse(await info.text());
+          }
+        } catch { info = null; }
       }
-      reject(new Error(info?.error || 'The bulk transfer request failed.'));
+      const action = downloading ? 'export' : 'upload';
+      const detail = typeof info?.error === 'string' && info.error ? ` ${info.error}` : '';
+      reject(new Error(`Bulk ${action} failed (HTTP ${xhr.status}).${detail}`));
     };
     xhr.onerror = () => reject(new Error('The connection was lost during the transfer.'));
     xhr.send(body);
