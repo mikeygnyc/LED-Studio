@@ -316,6 +316,7 @@ body.tool-effect #code-section, body.tool-effect #tree-section { display: none; 
 .set-card .set-row a:hover { background: var(--fill); }
 /* Show the full address. Put buttons below it if the card is too narrow. */
 .set-card .set-row.addr { flex-wrap: wrap; }
+#log-output { max-height: 24rem; margin-top: 12px; padding: 12px; overflow: auto; background: var(--panel-2); border: 1px solid var(--line); border-radius: 11px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .set-card .set-row.addr input { flex: 1 1 240px; font-variant-numeric: tabular-nums; }
 .set-card #mobile-secure h2 { margin-top: 22px; }
 /* Use black and white for QR codes in both themes. */

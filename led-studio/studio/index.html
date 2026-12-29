@@ -502,10 +502,13 @@
           <div class="set-card">
             <h2>Problem report</h2>
             <p>If something is not working, download a report and send it to whoever is helping you. It lists your lights and what the server has been doing lately, errors included. It holds no PINs or passwords, but it does name your lights and their local IP addresses on your home network.</p>
-            <div class="set-row">
+            <div class="set-row addr">
               <button type="button" id="report-get" class="primary">Download report</button>
+              <button type="button" id="log-watch" aria-controls="log-output">View live log</button>
             </div>
             <p class="note" id="log-folder"></p>
+            <p class="note" id="log-status" role="status"></p>
+            <pre id="log-output" aria-label="Live server log" tabindex="0" hidden></pre>
           </div>
 
           <div class="set-card">

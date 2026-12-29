@@ -307,6 +307,7 @@ function showPage(page) {
   }
   $('#page-advanced').hidden = page !== 'advanced';
   if (page === 'advanced') { $('#port-note').textContent = ''; loadPorts(); loadLogging(); }
+  else if (liveLog) { stopLiveLog(); }
   $('#page-protect').hidden = page !== 'protect';
   if (page === 'protect') { loadProtect(); }
   if (page === 'mobile') { loadMobile(); }
@@ -1508,8 +1509,60 @@ async function loadLogging() {
   } catch (err) { /* an older server: no log to offer */ }
 }
 
+let liveLog;
+
+function stopLiveLog() {
+  liveLog.abort();
+  liveLog = null;
+  $('#log-watch').textContent = 'View live log';
+  $('#log-status').textContent = 'Live log stopped.';
+}
+
+async function watchLiveLog() {
+  if (liveLog) { stopLiveLog(); return; }
+  const stream = liveLog = new AbortController();
+  const output = $('#log-output'), status = $('#log-status'), button = $('#log-watch');
+  button.textContent = 'Stop live log';
+  status.textContent = 'Connecting to the live log…';
+  output.textContent = '';
+  output.hidden = false;
+
+  try {
+    const response = await fetch('api/logs/stream', { signal: stream.signal });
+    if (stream.signal.aborted) { return; }
+    if (response.status === 401) { throw new Error('Unlock Studio to view the live log.'); }
+    if (!response.ok || !response.body) { throw new Error('The live log is unavailable.'); }
+    status.textContent = 'Live log connected.';
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = '', recent = [];
+    while (!stream.signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done || stream.signal.aborted) { break; }
+      const rows = (pending + decoder.decode(value, { stream: true })).split('\n');
+      pending = rows.pop();
+      const lines = rows.map((row) => JSON.parse(row).line).filter((line) => typeof line === 'string');
+      if (!lines.length) { continue; }
+      const atEnd = output.scrollHeight - output.scrollTop - output.clientHeight < 8;
+      recent = recent.concat(lines).slice(-500);
+      output.textContent = recent.join('\n');
+      if (atEnd) { output.scrollTop = output.scrollHeight; }
+    }
+    if (!stream.signal.aborted) { status.textContent = 'Live log disconnected. Select View live log to reconnect.'; }
+  } catch (err) {
+    if (!stream.signal.aborted) { status.textContent = err.message; }
+  } finally {
+    if (liveLog === stream) {
+      stream.abort();
+      liveLog = null;
+      button.textContent = 'View live log';
+    }
+  }
+}
+
 function bindLogging() {
   $('#report-get').addEventListener('click', () => { location.href = 'api/report'; });
+  $('#log-watch').addEventListener('click', watchLiveLog);
 }
 
 function bindAdvanced() {

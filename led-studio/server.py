@@ -931,6 +931,7 @@ LOG_FILE = os.path.join(LOG_DIR, "led-studio.log")
 LOG_LIMIT = 1024 * 1024
 LOG_LOCK = threading.Lock()
 LOG = {"file": None, "size": 0, "detail": False, "started": time.time()}
+LEGACY_MOBILE_LOG = re.compile(r"(?im)^.*?/api/mobile\b.*? with .*$")
 PAGE_NOTES = {}                 # Per-address window start and count of page errors.
 
 
@@ -963,6 +964,43 @@ def log(text, detail=False, where=None):
                 LOG["file"], LOG["size"] = open(LOG_FILE, "a", buffering=1, encoding="utf-8", errors="replace"), 0
         except (OSError, ValueError):
             pass
+
+
+def read_live_log(cursor):
+    """Return complete lines and a byte cursor, following the server's rotated files."""
+    identity, offset = cursor if cursor is not None else (None, 0)
+    blocks = []
+    with LOG_LOCK, open(LOG_FILE, "rb") as current:
+        stat = os.fstat(current.fileno())
+        current_id = (stat.st_dev, stat.st_ino)
+        if cursor is None and stat.st_size > 64 * 1024:
+            current.seek(stat.st_size - 64 * 1024 - 1)
+            current.readline()                         # Skip any line crossing the tail boundary.
+            offset = current.tell()
+        elif identity is not None and identity != current_id:
+            # Hold the writer lock while opening files so rotation can also rename them on Windows.
+            found = False
+            for suffix in (".2.log", ".1.log"):
+                try:
+                    with open(LOG_FILE[:-4] + suffix, "rb") as rotated:
+                        old = os.fstat(rotated.fileno())
+                        if (old.st_dev, old.st_ino) == identity:
+                            rotated.seek(offset)
+                            found = True
+                        if found:
+                            blocks.append(rotated.read())
+                except FileNotFoundError:
+                    continue
+            offset = 0
+        elif stat.st_size < offset:
+            offset = 0
+        current.seek(offset)
+        data = current.read()
+        complete = data.rfind(b"\n") + 1
+        blocks.append(data[:complete])
+    lines = (LEGACY_MOBILE_LOG.sub("[mobile settings omitted]", line.decode("utf-8", "replace").removesuffix("\r"))
+             for block in blocks for line in block.split(b"\n")[:-1])
+    return (current_id, offset + complete), lines
 
 
 class Printed:
@@ -1118,7 +1156,7 @@ def report():
         if part:
             # Older versions included the current PIN on mobile settings changes.
             # A report can include rotated files created before this fix.
-            kept.insert(0, re.sub(r"(?im)^.*?/api/mobile\b.*? with .*$", "[mobile settings omitted]", part.rstrip()))
+            kept.insert(0, LEGACY_MOBILE_LOG.sub("[mobile settings omitted]", part.rstrip()))
             room -= len(part)
         if room <= 0:
             break
@@ -2733,6 +2771,37 @@ class Front(BaseHTTPRequestHandler):
                 return value
         return None
 
+    def _live_log(self, path):
+        try:
+            cursor, lines = read_live_log(None)
+        except OSError:
+            self._send(503, {"error": "The server could not open its log file."})
+            return
+        self.close_connection = True
+        self.connection.settimeout(10)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        token = self._cookie(PIN_COOKIE)
+        heartbeat = 0
+        try:
+            while not BULK_RESTART.is_set() and (not pin_guards(path) or session_ok(token)):
+                batch = b"".join(json.dumps({"line": line}).encode() + b"\n" for line in lines)
+                now = time.monotonic()
+                if batch or now >= heartbeat:
+                    self.wfile.write(batch or b'{"heartbeat":true}\n')
+                    heartbeat = now + 5
+                if BULK_RESTART.wait(0.5):
+                    break
+                cursor, lines = read_live_log(cursor)
+        except (OSError, RecoveryError):
+            # Once headers are sent, closing the stream lets the client reconnect.
+            return
+
     def _json(self, limit):
         """Return the request body as a dictionary, or None.
         Keep the raw bytes in self.body_read for the scene engine.
@@ -3028,6 +3097,12 @@ class Front(BaseHTTPRequestHandler):
             if body is not None:
                 note_page(self, body, studio)
             self._send(200 if body is not None else 400, {"ok": body is not None})
+            return
+        if path == "/studio/api/logs/stream":
+            if self.command == "GET":
+                self._live_log(path)
+            else:
+                self._send(405, {"error": "Use GET to stream the log."})
             return
         if path == "/studio/api/logging":
             if self.command == "POST":

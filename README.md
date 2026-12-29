@@ -124,6 +124,14 @@ On the **Import** tab, choose a Studio ZIP and select an action for each type in
 
 ## Troubleshooting
 
+Open **Advanced → Problem report → View live log** to follow the server log in Studio. To read the same stream from a script or terminal, use the Studio address and port.
+
+```sh
+curl -N http://localhost:8080/studio/api/logs/stream
+```
+
+The endpoint returns newline-delimited JSON (`application/x-ndjson`). It starts with recent lines from the current log, then follows new lines through rotation. Each record contains a `line` string or an idle `heartbeat` set to `true`. If Studio requires a PIN, send the `led_session` cookie from an unlocked Studio session.
+
 Open **Advanced**. Select **Download report**. If Studio does not open, see the location of the `logs` folder in the installation guide. Include the version, controller model, and signs of the fault in the [problem report](https://github.com/Kloozek09/LED-Studio/issues/new). Remove personal and network data before you post a report in public.
 
 <p><img src="docs/beta8/report.png" alt="Download report on the Advanced page in LED Studio" width="45%"></p>
