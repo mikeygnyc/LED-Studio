@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -64,6 +65,44 @@ class BulkTransfer(unittest.TestCase):
             return response.status, body if response.getheader("Content-Type") == "application/zip" else json.loads(body)
         finally:
             connection.close()
+
+    def test_export_can_be_polled_while_zip_creation_is_blocked(self):
+        front, _, _ = self.installation("source", [("main", "Porch")])
+        port = self.serve(front)
+        status, inventory = self.request(port, query="?inventory=1")
+        self.assertEqual(status, 200)
+        selection = json.dumps({"objects": [row["key"] for row in inventory["objects"]]})
+        release = threading.Event()
+        original = front.bulk_snapshot
+
+        def slow_snapshot(*args):
+            if not release.wait(10):
+                raise RuntimeError("Export was not released by the test.")
+            return original(*args)
+
+        with patch.object(front, "bulk_snapshot", side_effect=slow_snapshot):
+            try:
+                status, job = self.request(port, "POST", "?export=1", selection)
+                self.assertEqual(status, 202)
+                query = "?export=" + job["token"]
+                self.assertEqual(self.request(port, query=query), (200, {"ready": False}))
+            finally:
+                release.set()
+
+        deadline = time.monotonic() + 5
+        while True:
+            status, job = self.request(port, query=query)
+            self.assertEqual(status, 200, job)
+            if job["ready"]:
+                break
+            self.assertLess(time.monotonic(), deadline, "Export never became ready.")
+            time.sleep(0.01)
+
+        status, data = self.request(port, query=query + "&download=1")
+        self.assertEqual(status, 200)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertIsNone(archive.testzip())
+        self.assertEqual(self.request(port, query=query)[0], 404)
 
     def test_default_round_trip_and_preserve_destination_access(self):
         source, root, effects = self.installation("source", [("main", "Porch"), ("garden", "Garden")])

@@ -15,7 +15,8 @@ function el(tag, props, ...children) {
 async function request(query = '', options) {
   const response = await fetch(URL_PATH + query, options);
   const info = await response.json().catch(() => ({}));
-  if (!response.ok) { throw new Error(info.error || 'The bulk transfer request failed.'); }
+  if (response.status === 401) { location.reload(); }
+  if (!response.ok) { throw new Error(info.error || `Bulk transfer request failed (HTTP ${response.status}).`); }
   return info;
 }
 
@@ -33,9 +34,9 @@ function size(bytes) {
 function transfer(query, body, contentType, progress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    const downloading = query === '?download=1';
-    xhr.open('POST', URL_PATH + query);
-    xhr.setRequestHeader('Content-Type', contentType);
+    const downloading = body === null;
+    xhr.open(downloading ? 'GET' : 'POST', URL_PATH + query);
+    if (contentType) { xhr.setRequestHeader('Content-Type', contentType); }
     xhr.responseType = downloading ? 'blob' : 'json';
     if (downloading) {
       xhr.onprogress = (event) => progress('Downloading ZIP', event);
@@ -255,7 +256,13 @@ export function bindBulkTransfer() {
     setBusy(true);
     progress('Creating the ZIP archive…');
     try {
-      const archive = await transfer('?download=1', JSON.stringify({ objects }), 'application/json', progress);
+      const { token } = await request('?export=1', post({ objects }));
+      const query = `?export=${encodeURIComponent(token)}`;
+      while (!(await request(query)).ready) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+      }
+      progress('Downloading ZIP…');
+      const archive = await transfer(query + '&download=1', null, null, progress);
       const url = URL.createObjectURL(archive);
       const now = new Date();
       const date = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);

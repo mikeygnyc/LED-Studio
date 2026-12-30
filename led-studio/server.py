@@ -2251,6 +2251,8 @@ BULK_DRAFT = os.path.join(MAIN_DATA, "bulk-import-draft.zip")
 BULK_STATUS = os.path.join(MAIN_DATA, "bulk-import-result.json")
 BULK_LOCK = threading.Lock()
 BULK_DRAFT_TOKEN = None
+BULK_EXPORTS = {}
+BULK_EXPORT_LOCK = threading.Lock()
 BULK_RESTART = threading.Event()
 BULK_ACTIONS = ("overwrite", "merge", "skip")
 BULK_EFFECT = re.compile(r"[A-Za-z0-9 _\-()']{1,60}")
@@ -2407,6 +2409,37 @@ def bulk_snapshot(output, filters, keys=None):
         log("Bulk export staged %d objects and %d attachments. Compressing ZIP." %
             (len(objects), sum(len(files) for _, files in objects)))
         bulk_transfer.write_archive(output, objects)
+
+
+def bulk_expire_export(token):
+    with BULK_EXPORT_LOCK:
+        job = BULK_EXPORTS.pop(token, {})
+    if "output" in job:
+        job["output"].close()
+
+
+def bulk_prepare_export(token, job, keys):
+    output = None
+    try:
+        output = tempfile.TemporaryFile(dir=MAIN_DATA)
+        log("Bulk export scanning for %d selected objects." % len(keys))
+        bulk_snapshot(output, ([], ""), keys)
+        log("Bulk export prepared %d ZIP bytes." % output.tell())
+    except Exception as err:
+        if output is not None:
+            output.close()
+        output = None
+        log("Bulk export failed (%s): %s" % (type(err).__name__, one_line(err)))
+        error = str(err) if type(err) is ValueError else "LED Studio could not create the ZIP archive."
+    expiry = threading.Timer(600, bulk_expire_export, args=(token,))
+    expiry.daemon = True
+    with BULK_EXPORT_LOCK:
+        job["expiry"] = expiry
+        if output is None:
+            job["error"] = error
+        else:
+            job["output"] = output
+        expiry.start()
 
 
 def bulk_replace_fields(destination, source, keys):
@@ -2826,7 +2859,6 @@ class Front(BaseHTTPRequestHandler):
         return scene_named(self.headers.get("X-Scene")) or scene_named(self._cookie("led_studio_scene" if studio else "led_scene")) or SCENES[0]
 
     def _bulk_download(self, filters, keys=None):
-        began = time.monotonic()
         if keys is None:
             log("Bulk export scanning object types %s (name filter %s)." %
                 (", ".join(filters[0] or bulk_transfer.TYPES), "active" if filters[1] else "inactive"))
@@ -2834,22 +2866,45 @@ class Front(BaseHTTPRequestHandler):
             log("Bulk export scanning for %d selected objects." % len(keys))
         with tempfile.TemporaryFile(dir=MAIN_DATA) as output:
             bulk_snapshot(output, filters, keys)
-            size = output.tell()
-            output.seek(0)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Disposition", 'attachment; filename="led-studio-%s.zip"' % time.strftime("%Y-%m-%d"))
-            self.send_header("Content-Length", str(size))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            log("Bulk export sending %d ZIP bytes." % size)
-            try:
-                shutil.copyfileobj(output, self.wfile)
-            except (ConnectionError, TimeoutError):
-                log("Bulk export download connection ended before the ZIP was sent.")
-                raise
-            log("Bulk export sent %d ZIP bytes in %.2f seconds including ZIP creation." %
-                (size, time.monotonic() - began))
+            self._bulk_send_zip(output)
+
+    def _bulk_send_zip(self, output):
+        size = output.tell()
+        output.seek(0)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", 'attachment; filename="led-studio-%s.zip"' % time.strftime("%Y-%m-%d"))
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        log("Bulk export sending %d ZIP bytes." % size)
+        try:
+            shutil.copyfileobj(output, self.wfile)
+        except (ConnectionError, TimeoutError):
+            log("Bulk export download connection ended before the ZIP was sent.")
+            raise
+        log("Bulk export sent %d ZIP bytes." % size)
+
+    def _bulk_export_job(self, token, download):
+        with BULK_EXPORT_LOCK:
+            job = BULK_EXPORTS.get(token, {})
+            output = job.get("output")
+            error = job.get("error")
+            if error is not None or (download and output is not None):
+                BULK_EXPORTS.pop(token)
+                job["expiry"].cancel()
+        if not job:
+            self._send(404, {"error": "This export has expired. Start a new export."})
+        elif error is not None:
+            self._send(400, {"error": error})
+        elif download:
+            if output is None:
+                self._send(409, {"error": "The ZIP archive is still being created."})
+                return
+            with output:
+                self._bulk_send_zip(output)
+        else:
+            self._send(200, {"ready": output is not None})
 
     def _bulk_upload(self, path):
         length = int(self.headers.get("Content-Length") or 0)
@@ -2903,7 +2958,9 @@ class Front(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         try:
             if self.command == "GET":
-                if "download" in query:
+                if "export" in query:
+                    self._bulk_export_job(query["export"][0], "download" in query)
+                elif "download" in query:
                     self._bulk_download(bulk_filters(query))
                 elif "inventory" in query:
                     rows = []
@@ -2921,14 +2978,32 @@ class Front(BaseHTTPRequestHandler):
             if not self._own_page():
                 self._send(403, {"error": "Open LED Studio to manage bulk transfers."})
                 return
-            if self.command == "POST" and "download" in query:
+            if self.command == "POST" and ("download" in query or "export" in query):
                 body = self._json(bulk_transfer.MAX_MANIFEST) or {}
                 keys = body.get("objects")
                 if (not isinstance(keys, list) or not 0 < len(keys) <= bulk_transfer.MAX_OBJECTS
                         or not all(isinstance(key, str) and isinstance(parts := json.loads(key), list)
                                    and len(parts) == 3 and parts[0] in bulk_transfer.TYPES for key in keys)):
                     raise ValueError("Select at least one object to export.")
-                self._bulk_download(([], ""), set(keys))
+                if "export" not in query:
+                    self._bulk_download(([], ""), set(keys))
+                    return
+                with BULK_EXPORT_LOCK:
+                    if len(BULK_EXPORTS) >= 4:
+                        token = None
+                    else:
+                        token = secrets.token_urlsafe(24)
+                        job = BULK_EXPORTS[token] = {"expiry": None}
+                        worker = threading.Thread(target=bulk_prepare_export, args=(token, job, set(keys)), daemon=True)
+                        try:
+                            worker.start()
+                        except RuntimeError:
+                            BULK_EXPORTS.pop(token)
+                            raise
+                if token is None:
+                    self._send(429, {"error": "Too many exports are in progress. Try again shortly."})
+                else:
+                    self._send(202, {"token": token})
                 return
             if self.command == "DELETE":
                 with BULK_LOCK:
@@ -3006,7 +3081,7 @@ class Front(BaseHTTPRequestHandler):
                     else:
                         self._send(202, self._bulk_queue(upload, bulk_filters(query)))
         except BULK_ERRORS as err:
-            operation = "export" if "download" in query else "import"
+            operation = "export" if "download" in query or "export" in query else "import"
             log("Bulk %s failed (%s): %s" % (operation, type(err).__name__, one_line(err)))
             message = str(err) if type(err) is ValueError else ""
             self._send(400, {"error": message or "The bulk archive is incomplete or invalid."})
